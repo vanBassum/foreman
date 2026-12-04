@@ -3,11 +3,14 @@ import { useQuery } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
 
 import type {
+  Goal,
+  GoalStatus,
   Message,
   ProcessAction,
   Project,
   Repository,
   Session,
+  Worker,
   Workspace,
 } from "./model"
 
@@ -117,6 +120,13 @@ export const deleteWorker = (id: string) =>
     method: "DELETE",
   })
 
+/** How many sessions may run on the worker at once; null: the worker's own setting. */
+export const setWorkerMaxSessions = (id: string, maxSessions: number | null) =>
+  apiFetch<Worker>(`/api/workers/${encodeURIComponent(id)}/max-sessions`, {
+    method: "PUT",
+    body: { maxSessions },
+  })
+
 /** The worker's daemon does it at its next poll, within a few seconds. */
 export const processAction = (
   workerId: string,
@@ -155,6 +165,8 @@ export interface NewSession {
   /** Empty: the API makes one from the message. */
   title: string
   message: string
+  /** The goal it works towards; null for none. */
+  goalId: string | null
 }
 
 export const startSession = (input: NewSession) =>
@@ -171,3 +183,32 @@ export const answerSession = (sessionId: string, reply: boolean | string) =>
     method: "POST",
     body: typeof reply === "boolean" ? { approve: reply } : { answer: reply },
   })
+
+/** Links the session to a goal of its project, or with null unlinks it. */
+export const setSessionGoal = (sessionId: string, goalId: string | null) =>
+  apiFetch<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/goal`, {
+    method: "PUT",
+    body: { goalId },
+  })
+
+export interface GoalInput {
+  title: string
+  description: string
+  status: GoalStatus
+}
+
+export const createGoal = (projectId: string, input: GoalInput) =>
+  apiFetch<Goal>(`/api/projects/${encodeURIComponent(projectId)}/goals`, {
+    method: "POST",
+    body: input,
+  })
+
+/** What is left out stays as it is. */
+export const updateGoal = (id: string, input: Partial<GoalInput>) =>
+  apiFetch<Goal>(`/api/goals/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: input,
+  })
+
+export const deleteGoal = (id: string) =>
+  apiFetch<void>(`/api/goals/${encodeURIComponent(id)}`, { method: "DELETE" })

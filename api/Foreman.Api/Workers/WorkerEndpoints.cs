@@ -17,6 +17,9 @@ public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput
 
 public sealed record ProcessActionInput(string? Action);
 
+/// <summary>Null: as many as the worker itself asks for.</summary>
+public sealed record MaxSessionsInput(int? MaxSessions);
+
 public sealed record CheckoutInput(string? Path, string? Branch);
 
 /// <param name="ContextTokens">How much of its context the agent's conversation fills now.</param>
@@ -131,6 +134,12 @@ public static class WorkerEndpoints
                 return Results.NoContent();
             })
             .WithName("Worker_Rename");
+
+        // How many sessions may run on the worker at once; null: the worker's own setting.
+        ui.MapPut("/{id:guid}/max-sessions", async (Guid id, MaxSessionsInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.SetWorkerMaxSessions(Acting.From(http.User), id, input.MaxSessions, ct)))
+            .WithName("Worker_SetMaxSessions")
+            .Produces<WorkerDto>();
 
         ui.MapDelete("/{id:guid}", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
             {

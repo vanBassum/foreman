@@ -24,6 +24,7 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<Checkout> Checkouts => Set<Checkout>();
     public DbSet<AgentSession> AgentSessions => Set<AgentSession>();
     public DbSet<SessionMessage> SessionMessages => Set<SessionMessage>();
+    public DbSet<Goal> Goals => Set<Goal>();
 
     /// <summary>ASP.NET Core Data Protection keys (encrypt the session cookie). Shared by every API instance.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -178,6 +179,21 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             // Users are blocked, never deleted.
             e.HasOne<User>().WithMany().HasForeignKey(s => s.StartedByUserId).OnDelete(DeleteBehavior.Restrict);
             e.HasMany(s => s.Messages).WithOne().HasForeignKey(m => m.SessionId).OnDelete(DeleteBehavior.Cascade);
+            // A goal that goes leaves its sessions, without a goal.
+            e.HasIndex(s => s.GoalId);
+            e.HasOne<Goal>().WithMany().HasForeignKey(s => s.GoalId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        b.Entity<Goal>(e =>
+        {
+            e.Property(g => g.Title).HasMaxLength(Goal.TitleMaxLength);
+            e.Property(g => g.Description).HasMaxLength(Goal.DescriptionMaxLength);
+            e.Property(g => g.Status).HasConversion<string>().HasMaxLength(16);
+            e.Property(g => g.CreatedByClient).HasMaxLength(McpClient.NameMaxLength);
+            e.HasIndex(g => g.ProjectId);
+            e.HasOne<Project>().WithMany().HasForeignKey(g => g.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            // Users are blocked, never deleted.
+            e.HasOne<User>().WithMany().HasForeignKey(g => g.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         b.Entity<SessionMessage>(e =>

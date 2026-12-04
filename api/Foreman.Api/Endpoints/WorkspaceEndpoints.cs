@@ -1,3 +1,4 @@
+using Foreman.Api.Data;
 using Foreman.Api.Workspace;
 
 namespace Foreman.Api.Endpoints;
@@ -9,8 +10,14 @@ public sealed record MemberInput(string? Email);
 /// <summary>Without a name, the last part of the URL.</summary>
 public sealed record RepositoryInput(string? Name, string? Url);
 
-/// <summary>Without a worker, whichever of the user's workers comes first.</summary>
-public sealed record StartSessionInput(Guid ProjectId, Guid? WorkerId, string? Title, string? Message);
+/// <summary>Without a worker, whichever of the user's workers comes first. Without a goal, none.</summary>
+public sealed record StartSessionInput(Guid ProjectId, Guid? WorkerId, string? Title, string? Message, Guid? GoalId = null);
+
+/// <summary>Null: unlinked from its goal.</summary>
+public sealed record SessionGoalInput(Guid? GoalId);
+
+/// <summary>On a change, null leaves a field as it is; an empty description clears it.</summary>
+public sealed record GoalInput(string? Title, string? Description, GoalStatus? Status);
 
 public sealed record SendInput(string? Text);
 
@@ -99,9 +106,36 @@ public static class WorkspaceEndpoints
             .WithName("Repository_Delete");
 
         group.MapPost("/sessions", async (StartSessionInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
-                Results.Ok(await ws.StartSession(Acting.From(http.User), input.ProjectId, input.WorkerId, input.Title, input.Message, ct)))
+                Results.Ok(await ws.StartSession(Acting.From(http.User), input.ProjectId, input.WorkerId, input.Title, input.Message, ct, input.GoalId)))
             .WithName("Session_Start")
             .Produces<SessionDto>();
+
+        group.MapPut("/sessions/{id:guid}/goal", async (Guid id, SessionGoalInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.SetSessionGoal(Acting.From(http.User), id, input.GoalId, ct)))
+            .WithName("Session_SetGoal")
+            .Produces<SessionDto>();
+
+        group.MapPost("/projects/{id:guid}/goals", async (Guid id, GoalInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.CreateGoal(Acting.From(http.User), id, input.Title, input.Description, input.Status, ct)))
+            .WithName("Goal_Create")
+            .Produces<GoalDto>();
+
+        group.MapGet("/goals/{id:guid}", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.GetGoal(Acting.From(http.User), id, ct)))
+            .WithName("Goal_Get")
+            .Produces<GoalDetailDto>();
+
+        group.MapPut("/goals/{id:guid}", async (Guid id, GoalInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.UpdateGoal(Acting.From(http.User), id, input.Title, input.Description, input.Status, ct)))
+            .WithName("Goal_Update")
+            .Produces<GoalDto>();
+
+        group.MapDelete("/goals/{id:guid}", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+            {
+                await ws.DeleteGoal(Acting.From(http.User), id, ct);
+                return Results.NoContent();
+            })
+            .WithName("Goal_Delete");
 
         group.MapGet("/sessions/{id:guid}/messages", async (Guid id, long? after, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
                 Results.Ok(await ws.GetMessages(Acting.From(http.User), id, after, ct)))

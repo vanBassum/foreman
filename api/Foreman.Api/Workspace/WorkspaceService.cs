@@ -31,12 +31,18 @@ public sealed record ProjectDto(
     IReadOnlyList<Guid> LentWorkers);
 
 /// <param name="Mine">The user's own. Otherwise it is someone's in a shared project (<see cref="Owner"/>): lent to it, or running a session of it.</param>
+/// <param name="MaxSessions">How many sessions may run on it at once, as its owner set it; null: as many as the worker itself asks for (<see cref="WorkerCapacity"/>).</param>
+/// <param name="WorkerCapacity">What the worker's own setting asks for (its Capacity); null until it has polled.</param>
+/// <param name="ActiveSessions">Sessions running (or waiting) on it now.</param>
 public sealed record WorkerDto(
     Guid Id,
     string Name,
     bool Online,
     bool Mine = true,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Owner = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Owner = null,
+    int? MaxSessions = null,
+    int? WorkerCapacity = null,
+    int ActiveSessions = 0);
 
 /// <summary>A session's working folder on a worker; <see cref="Branch"/> is the session's own branch in every repository.</summary>
 public sealed record CheckoutDto(Guid Id, Guid ProjectId, Guid WorkerId, string Branch, string Path);
@@ -68,7 +74,8 @@ public sealed record SessionDto(
     DateTime CreatedAt,
     DateTime UpdatedAt,
     int? ContextTokens = null,
-    int? ContextWindow = null);
+    int? ContextWindow = null,
+    Guid? GoalId = null);
 
 public sealed record MessageDto(long Id, ActorDto Author, string Text, IReadOnlyList<string> Steps, DateTime CreatedAt);
 
@@ -79,7 +86,8 @@ public sealed record WorkspaceDto(
     IReadOnlyList<WorkerDto> Workers,
     IReadOnlyList<CheckoutDto> Checkouts,
     IReadOnlyList<SessionDto> Sessions,
-    IReadOnlyList<ProcessDto> Processes);
+    IReadOnlyList<ProcessDto> Processes,
+    IReadOnlyList<GoalDto> Goals);
 
 /// <summary>
 /// A request the workspace refuses. <see cref="Code"/> is the machine code the
@@ -130,7 +138,7 @@ public sealed record Acting(Guid UserId, string? Client)
 /// manage it. What a user may not see is answered as not found, so its
 /// existence does not leak.
 /// </summary>
-public sealed class WorkspaceService(
+public sealed partial class WorkspaceService(
     ForemanDbContext db,
     TimeProvider clock,
     AuditLog audit,
@@ -193,7 +201,8 @@ public sealed class WorkspaceService(
         var workers = await ListWorkers(acting, ct);
         var checkouts = await ListCheckouts(acting, null, ct);
         var sessions = await ListSessions(acting, null, null, ct);
-        return new WorkspaceDto(projects, workers, checkouts, sessions, await ListProcesses(acting, null, null, null, ct));
+        var processes = await ListProcesses(acting, null, null, null, ct);
+        return new WorkspaceDto(projects, workers, checkouts, sessions, processes, await ListGoals(acting, null, null, null, ct));
     }
 
     /// <summary>The user's workers first, then others' they see through a shared project.</summary>
@@ -201,14 +210,30 @@ public sealed class WorkspaceService(
     {
         var online = Now - OnlineWindow;
         var workers = await VisibleWorkers(acting)
-            .Select(w => new { w.Id, w.Name, w.OwnerUserId, Online = w.LastSeenAt != null && w.LastSeenAt >= online })
+            .Select(w => new
+            {
+                w.Id,
+                w.Name,
+                w.OwnerUserId,
+                w.MaxSessions,
+                w.ReportedCapacity,
+                Online = w.LastSeenAt != null && w.LastSeenAt >= online,
+                Active = db.AgentSessions.Count(s => s.WorkerId == w.Id
+                    && (s.Status == AgentSessionStatus.Running || s.Status == AgentSessionStatus.Waiting)),
+            })
             .ToListAsync(ct);
         var owners = await UserNames(workers.Where(w => w.OwnerUserId != acting.UserId).Select(w => w.OwnerUserId), ct);
         return workers
             .OrderBy(w => w.OwnerUserId != acting.UserId).ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(w => w.OwnerUserId == acting.UserId
-                ? new WorkerDto(w.Id, w.Name, w.Online)
-                : new WorkerDto(w.Id, w.Name, w.Online, Mine: false, Owner: owners.GetValueOrDefault(w.OwnerUserId, "?")))
+            .Select(w => new WorkerDto(
+                w.Id,
+                w.Name,
+                w.Online,
+                Mine: w.OwnerUserId == acting.UserId,
+                Owner: w.OwnerUserId == acting.UserId ? null : owners.GetValueOrDefault(w.OwnerUserId, "?"),
+                MaxSessions: w.MaxSessions,
+                WorkerCapacity: w.ReportedCapacity,
+                ActiveSessions: w.Active))
             .ToList();
     }
 
@@ -591,6 +616,24 @@ public sealed class WorkspaceService(
         processes.Forget(worker.Id);
     }
 
+    /// <summary>
+    /// The owner sets how many sessions may run on the worker at once; null
+    /// goes back to what the worker itself asks for. It counts from the
+    /// worker's next poll: sessions already running finish, a higher limit
+    /// lets more in.
+    /// </summary>
+    public async Task<WorkerDto> SetWorkerMaxSessions(Acting acting, Guid id, int? maxSessions, CancellationToken ct)
+    {
+        var worker = await VisibleWorkers(acting).SingleOrDefaultAsync(w => w.Id == id, ct)
+            ?? throw WorkspaceException.NotFound("worker");
+        // Someone's worker lent to a shared project: theirs to manage.
+        if (worker.OwnerUserId != acting.UserId) throw WorkspaceException.OwnerOnly();
+        if (maxSessions is < 1 or > WorkerService.MaxCapacity) throw WorkspaceException.Invalid("max_sessions_invalid");
+        worker.MaxSessions = maxSessions;
+        await db.SaveChangesAsync(ct);
+        return (await ListWorkers(acting, ct)).Single(w => w.Id == id);
+    }
+
     public static string ValidWorkerName(string? raw)
     {
         var name = raw?.Trim() ?? "";
@@ -606,7 +649,9 @@ public sealed class WorkspaceService(
     /// it up. Without a title, the first line of the message becomes the title.
     /// </summary>
     /// <param name="workerId">The worker that must do it; null for whichever comes first of the user's own and those lent to the project.</param>
-    public async Task<SessionDto> StartSession(Acting acting, Guid projectId, Guid? workerId, string? title, string? message, CancellationToken ct)
+    /// <param name="goalId">A goal of the project the session works towards; null for none.</param>
+    public async Task<SessionDto> StartSession(Acting acting, Guid projectId, Guid? workerId, string? title, string? message, CancellationToken ct,
+        Guid? goalId = null)
     {
         if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct))
             throw WorkspaceException.NotFound("project");
@@ -614,6 +659,8 @@ public sealed class WorkspaceService(
         if (workerId is { } w && !await Workers(acting).AnyAsync(x => x.Id == w, ct)
             && !await db.ProjectWorkers.AnyAsync(pw => pw.ProjectId == projectId && pw.WorkerId == w, ct))
             throw WorkspaceException.NotFound("worker");
+        if (goalId is { } g && !await db.Goals.AnyAsync(x => x.Id == g && x.ProjectId == projectId, ct))
+            throw WorkspaceException.NotFound("goal");
 
         var text = ValidMessage(message);
         var now = Now;
@@ -628,6 +675,7 @@ public sealed class WorkspaceService(
             StartedByClient = acting.Client,
             CreatedAt = now,
             UpdatedAt = now,
+            GoalId = goalId,
         };
         session.Messages.Add(NewMessage(acting, text, now));
         db.AgentSessions.Add(session);
@@ -753,7 +801,8 @@ public sealed class WorkspaceService(
         s.CreatedAt,
         s.UpdatedAt,
         s.ContextTokens,
-        s.ContextWindow);
+        s.ContextWindow,
+        s.GoalId);
 
     private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names) => new(
         m.Id,

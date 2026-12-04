@@ -219,6 +219,75 @@ public class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task An_ai_keeps_a_projects_goals_and_links_sessions_to_them()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        await Tool(token, "create_project", new { name = "SourFace" });
+        await Tool(token, "create_project", new { name = "Other" });
+
+        var goal = (await Tool(token, "create_goal", new { project = "SourFace", title = "Goals", description = "Per project." }))!;
+        var goalId = goal["id"]!.GetValue<Guid>();
+        Assert.Equal(("Open", "Claude"), (goal["status"]!.GetValue<string>(), goal["createdBy"]!["client"]!.GetValue<string>()));
+        Assert.Contains("status_invalid", await ToolError(token, "create_goal", new { project = "SourFace", title = "X", status = "later" }));
+        var otherGoal = (await Tool(token, "create_goal", new { project = "Other", title = "Elsewhere", status = "Done" }))!["id"]!.GetValue<Guid>();
+
+        var updated = (await Tool(token, "update_goal", new { goalId, status = "in_progress" }))!;
+        Assert.Equal(("InProgress", "Per project."), (updated["status"]!.GetValue<string>(), updated["description"]!.GetValue<string>()));
+
+        // Found by project, status and text.
+        Assert.Equal(2, (await Tool(token, "list_goals"))!.AsArray().Count);
+        Assert.Equal(goalId, Assert.Single((await Tool(token, "list_goals", new { project = "sourface" }))!.AsArray())!["id"]!.GetValue<Guid>());
+        Assert.Equal(otherGoal, Assert.Single((await Tool(token, "list_goals", new { status = "done" }))!.AsArray())!["id"]!.GetValue<Guid>());
+        Assert.Equal(goalId, Assert.Single((await Tool(token, "list_goals", new { search = "PER PROJ" }))!.AsArray())!["id"]!.GetValue<Guid>());
+
+        var started = (await Tool(token, "start_session", new { project = "SourFace", message = "Build goals.", goalId }))!;
+        Assert.Equal(goalId, started["goalId"]!.GetValue<Guid>());
+        var loose = (await Tool(token, "start_session", new { project = "SourFace", message = "Something else." }))!["id"]!.GetValue<Guid>();
+        Assert.Contains("goal_not_found", await ToolError(token, "link_session_to_goal", new { sessionId = loose, goalId = otherGoal }));
+        await Tool(token, "link_session_to_goal", new { sessionId = loose, goalId });
+
+        var detail = (await Tool(token, "get_goal", new { goalId }))!;
+        Assert.Equal(2, detail["sessions"]!.AsArray().Count);
+        Assert.Equal((2, 2), (detail["goal"]!["sessions"]!["total"]!.GetValue<int>(), detail["goal"]!["sessions"]!["queued"]!.GetValue<int>()));
+
+        var unlinked = (await Tool(token, "unlink_session_from_goal", new { sessionId = loose }))!;
+        Assert.Null(unlinked["goalId"]);
+
+        // Not for someone outside the project.
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("goal_not_found", await ToolError(bobs, "get_goal", new { goalId }));
+        Assert.Contains("goal_not_found", await ToolError(bobs, "update_goal", new { goalId, status = "done" }));
+        Assert.Empty((await Tool(bobs, "list_goals"))!.AsArray());
+
+        await Tool(token, "delete_goal", new { goalId });
+        Assert.Equal(2, (await Tool(token, "list_sessions", new { project = "SourFace" }))!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task An_ai_reads_and_sets_how_many_sessions_run_at_once_on_the_users_worker()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        await AddWorker(p, "dev-01");
+
+        var limit = (await Tool(token, "get_worker_limit", new { worker = "dev-01" }))!;
+        Assert.Null(limit["maxSessions"]);
+        Assert.Equal(0, limit["activeSessions"]!.GetValue<int>());
+
+        var set = (await Tool(token, "set_worker_limit", new { worker = "dev-01", maxSessions = 4 }))!;
+        Assert.Equal((4, 4), (set["maxSessions"]!.GetValue<int>(), set["limit"]!.GetValue<int>()));
+        Assert.Contains("max_sessions_invalid", await ToolError(token, "set_worker_limit", new { worker = "dev-01", maxSessions = 9 }));
+        Assert.Equal(4, (await Tool(token, "get_worker", new { worker = "dev-01" }))!["worker"]!["maxSessions"]!.GetValue<int>());
+
+        // Left out: back to the worker's own setting.
+        Assert.Null((await Tool(token, "set_worker_limit", new { worker = "dev-01" }))!["maxSessions"]);
+
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("worker_not_found", await ToolError(bobs, "set_worker_limit", new { worker = "dev-01", maxSessions = 1 }));
+    }
+
+    [Fact]
     public async Task An_ai_reads_and_stops_the_processes_with_links_to_their_apps()
     {
         var p = await Join("ann@example.com");

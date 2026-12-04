@@ -271,6 +271,77 @@ public sealed class WorkerTests : IDisposable
         Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Processes);
     }
 
+    /* -------------------------------- limits ------------------------------ */
+
+    private Task<HttpResponseMessage> SetLimit(string cookie, Guid workerId, int? maxSessions) =>
+        Ui(HttpMethod.Put, $"/api/workers/{workerId}/max-sessions", cookie, new { maxSessions });
+
+    private async Task<WorkerDto> Worker(string cookie, Guid id) =>
+        (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", cookie))).Workers.Single(w => w.Id == id);
+
+    private Task<HttpResponseMessage> Finish(string token, WorkerJobDto job) =>
+        Daemon($"/api/worker/sessions/{job.SessionId}/finish", token, new { handledThrough = job.Messages[^1].Id, failed = false });
+
+    [Fact]
+    public async Task The_owners_limit_keeps_sessions_beyond_it_queued_and_holds_from_the_next_poll()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var (project, _) = await StartSession(ann);
+        for (var i = 0; i < 4; i++)
+            await Read<SessionDto>(await Ui(HttpMethod.Post, "/api/sessions", ann, new { projectId = project.Id, message = $"Task {i}." }));
+        var workerId = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Workers.Single().Id;
+
+        // No limit set: the worker's own capacity holds (2, as the daemon asks).
+        var first = (await Poll(token)).Jobs;
+        Assert.Equal(2, first.Count);
+        var worker = await Worker(ann, workerId);
+        Assert.Equal(((int?)null, (int?)2, 2), (worker.MaxSessions, worker.WorkerCapacity, worker.ActiveSessions));
+
+        // Lowered to 1: both running go on, nothing new starts, also when one finishes.
+        Assert.Equal(1, (await Read<WorkerDto>(await SetLimit(ann, workerId, 1))).MaxSessions);
+        Assert.Empty((await Poll(token, [.. first.Select(j => j.SessionId)])).Jobs);
+        var sessions = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Sessions;
+        Assert.Equal(2, sessions.Count(s => s.Status == AgentSessionStatus.Running));
+        Assert.Equal(3, sessions.Count(s => s.Status == AgentSessionStatus.Queued));
+        Assert.Equal(HttpStatusCode.NoContent, (await Finish(token, first[0])).StatusCode);
+        Assert.Empty((await Poll(token, first[1].SessionId)).Jobs);
+        Assert.Equal(HttpStatusCode.NoContent, (await Finish(token, first[1])).StatusCode);
+        var one = Assert.Single((await Poll(token)).Jobs);
+
+        // Raised to 3, more than the daemon asks for: two more at once.
+        await Read<WorkerDto>(await SetLimit(ann, workerId, 3));
+        Assert.Equal(2, (await Poll(token, one.SessionId)).Jobs.Count);
+        worker = await Worker(ann, workerId);
+        Assert.Equal(((int?)3, 3), (worker.MaxSessions, worker.ActiveSessions));
+
+        // Back to the worker's own setting.
+        Assert.Null((await Read<WorkerDto>(await SetLimit(ann, workerId, null))).MaxSessions);
+    }
+
+    [Fact]
+    public async Task Only_a_workers_owner_sets_its_limit()
+    {
+        var ann = await SignIn("ann@example.com");
+        var bob = await SignIn("bob@example.com");
+        var carol = await SignIn("carol@example.com");
+        await Pair(ann);
+        var workerId = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Workers.Single().Id;
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", ann, new { name = "Game" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "bob@example.com" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Put, $"/api/projects/{project.Id}/workers/{workerId}", ann));
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await SetLimit(ann, workerId, 0)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SetLimit(ann, workerId, WorkerService.MaxCapacity + 1)).StatusCode);
+        await Read<WorkerDto>(await SetLimit(ann, workerId, 4));
+
+        // Bob sees the lent worker and its limit, but it is Ann's to set; Carol does not see it.
+        Assert.Equal(4, (await Worker(bob, workerId)).MaxSessions);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SetLimit(bob, workerId, 8)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await SetLimit(carol, workerId, 8)).StatusCode);
+        Assert.Equal(4, (await Worker(ann, workerId)).MaxSessions);
+    }
+
     /* ------------------------------- sharing ------------------------------ */
 
     [Fact]

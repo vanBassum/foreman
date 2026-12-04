@@ -46,7 +46,7 @@ Section `Foreman` in `appsettings.json`, environment variables (`Foreman__ApiUrl
 | `ApiUrl` | (required) | Foreman's address, the origin of the UI |
 | `WorkDirectory` | `~/foreman-work` | The one folder Foreman works in. Do your own manual work elsewhere |
 | `Name` | machine name | Proposed name when pairing |
-| `Capacity` | `2` | Sessions at once |
+| `Capacity` | `2` | Sessions at once, unless the worker's owner set a limit in Foreman (**Settings → Workers**): that one holds then |
 | `OpenBrowser` | `true` | Open the pairing link in a local browser |
 | `ForwardApps` | `true` | Let the worker's owner open apps on this machine's localhost through Foreman |
 | `AutoUpdate` | `true` | Update to the version Foreman serves (see "Updates") |

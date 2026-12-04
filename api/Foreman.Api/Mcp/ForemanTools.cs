@@ -46,6 +46,21 @@ public sealed record WorkerDetailDto(
     IReadOnlyList<SessionDto> ActiveSessions);
 
 /// <summary>
+/// How many sessions may run on a worker at once. <see cref="Limit"/> is what
+/// holds: <see cref="MaxSessions"/> as its owner set it in Foreman, or else
+/// <see cref="WorkerCapacity"/>, what the worker's own setting asks for (null
+/// until it has polled; workers ask for 2 unless configured otherwise).
+/// </summary>
+public sealed record WorkerLimitDto(
+    Guid WorkerId,
+    string Name,
+    int? MaxSessions,
+    int? WorkerCapacity,
+    int? Limit,
+    int ActiveSessions,
+    bool Mine);
+
+/// <summary>
 /// The MCP tools on /api/mcp, with the rights of the signed-in user: what the
 /// user can do in the UI, an AI can do here. The orchestration itself stays
 /// with the AI. Pairing a new worker is the exception: it takes the person at
@@ -66,6 +81,10 @@ public sealed class ForemanTools(
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
         "A session in status 'waiting' needs an answer: answer_session. " +
+        "A project has goals (list_goals, create_goal, update_goal): what it means to reach, with a status you set " +
+        "(open, inProgress, done, cancelled); a session can work towards one goal (start_session with goalId, link_session_to_goal), " +
+        "and a goal shows how many of its sessions are queued, running, waiting, idle or failed. " +
+        "How many sessions run at once on a worker is its limit (get_worker_limit, set_worker_limit); more stay queued until a place frees up. " +
         "Keep sessions focused: a session's agent carries its whole conversation along, and contextTokens of contextWindow says how full it is. " +
         "Start a new session (start_session, with a short summary of what it needs to know) for a new piece of work, " +
         "and when a session's context is more than about half full; send_message only for follow-ups on the same work. " +
@@ -279,6 +298,106 @@ public sealed class ForemanTools(
             await workspace.DeleteWorker(acting, (await workspace.ResolveWorker(acting, worker, ct)).Id, ct);
         });
 
+    private static WorkerLimitDto ToLimit(WorkerDto w) =>
+        new(w.Id, w.Name, w.MaxSessions, w.WorkerCapacity, w.MaxSessions ?? w.WorkerCapacity, w.ActiveSessions, w.Mine);
+
+    [McpServerTool(Name = "get_worker_limit", ReadOnly = true),
+     Description("How many sessions may run at once on a worker (limit), as its owner set it (maxSessions) or else as the worker itself asks for (workerCapacity), " +
+                 "and how many run now. Sessions beyond the limit stay queued until one finishes.")]
+    public Task<WorkerLimitDto> GetWorkerLimit(
+        [Description("Worker id or name.")] string worker,
+        CancellationToken ct = default) =>
+        Run(async () => ToLimit(await workspace.ResolveWorker(Acting, worker, ct)));
+
+    [McpServerTool(Name = "set_worker_limit", Destructive = false),
+     Description("Sets how many sessions may run at once on one of the user's own workers, 1 to 8; leave maxSessions out to go back to the worker's own setting. " +
+                 "It counts from the worker's next poll, within seconds: a lower limit lets sessions that run finish and keeps the rest queued, a higher one starts more.")]
+    public Task<WorkerLimitDto> SetWorkerLimit(
+        [Description("Worker id or name.")] string worker,
+        [Description("At most this many sessions at once, 1 to 8. Leave out for the worker's own setting.")] int? maxSessions = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            var found = await workspace.ResolveWorker(acting, worker, ct);
+            return ToLimit(await workspace.SetWorkerMaxSessions(acting, found.Id, maxSessions, ct));
+        });
+
+    /* --------------------------------- goals -------------------------------- */
+
+    /// <summary>"inProgress", "in_progress", "In progress": the status an AI means.</summary>
+    private static GoalStatus? ParseGoalStatus(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var key = new string(raw.Where(char.IsAsciiLetter).ToArray());
+        if (key.Equals("canceled", StringComparison.OrdinalIgnoreCase)) return GoalStatus.Cancelled;
+        return Enum.TryParse<GoalStatus>(key, ignoreCase: true, out var status) && Enum.IsDefined(status)
+            ? status
+            : throw WorkspaceException.Invalid("status_invalid");
+    }
+
+    private const string GoalStatusText = "open, inProgress, done or cancelled";
+
+    [McpServerTool(Name = "list_goals", ReadOnly = true),
+     Description("The goals of the user's projects: what each means to reach, its status, and how many sessions work towards it by their status. " +
+                 "Those still to reach come first. Filter by project, status, or text in the title or description.")]
+    public Task<List<GoalDto>> ListGoals(
+        [Description("Project id or name. Leave out for all projects.")] string? project = null,
+        [Description($"Only goals in this status: {GoalStatusText}.")] string? status = null,
+        [Description("Only goals with this text in their title or description.")] string? search = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            Guid? projectId = project is null ? null : await workspace.ResolveProject(acting, project, ct);
+            return await workspace.ListGoals(acting, projectId, ParseGoalStatus(status), search, ct);
+        });
+
+    [McpServerTool(Name = "get_goal", ReadOnly = true), Description("A goal with the sessions that work towards it.")]
+    public Task<GoalDetailDto> GetGoal(Guid goalId, CancellationToken ct = default) =>
+        Run(() => workspace.GetGoal(Acting, goalId, ct));
+
+    [McpServerTool(Name = "create_goal", Destructive = false),
+     Description("Adds a goal to a project: something it means to reach. Link sessions to it with start_session (goalId) or link_session_to_goal.")]
+    public Task<GoalDto> CreateGoal(
+        [Description("Project id or name.")] string project,
+        [Description("A short title.")] string title,
+        [Description("What it is about, in markdown.")] string? description = null,
+        [Description($"{GoalStatusText}; open when left out.")] string? status = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            var projectId = await workspace.ResolveProject(acting, project, ct);
+            return await workspace.CreateGoal(acting, projectId, title, description, ParseGoalStatus(status), ct);
+        });
+
+    [McpServerTool(Name = "update_goal", Destructive = false),
+     Description("Changes a goal's title, description or status. Leave out what stays the same; an empty description clears it. " +
+                 "The status is never set for you: set it to done (or cancelled) when the goal is reached (or dropped).")]
+    public Task<GoalDto> UpdateGoal(
+        Guid goalId,
+        [Description("The new title.")] string? title = null,
+        [Description("The new description, in markdown.")] string? description = null,
+        [Description($"The new status: {GoalStatusText}.")] string? status = null,
+        CancellationToken ct = default) =>
+        Run(() => workspace.UpdateGoal(Acting, goalId, title, description, ParseGoalStatus(status), ct));
+
+    [McpServerTool(Name = "delete_goal", Destructive = true),
+     Description("Deletes a goal. Its sessions stay, without a goal. To keep it on record, set its status to cancelled instead.")]
+    public Task<string> DeleteGoal(Guid goalId, CancellationToken ct = default) =>
+        Run(() => workspace.DeleteGoal(Acting, goalId, ct));
+
+    [McpServerTool(Name = "link_session_to_goal", Destructive = false),
+     Description("Links a session to a goal of its own project; a session works towards at most one goal, so this replaces an earlier link.")]
+    public Task<SessionDto> LinkSessionToGoal(Guid sessionId, Guid goalId, CancellationToken ct = default) =>
+        Run(() => workspace.SetSessionGoal(Acting, sessionId, goalId, ct));
+
+    [McpServerTool(Name = "unlink_session_from_goal", Destructive = false),
+     Description("Takes a session off its goal; the session itself stays as it is.")]
+    public Task<SessionDto> UnlinkSessionFromGoal(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.SetSessionGoal(Acting, sessionId, null, ct));
+
     /* ------------------------------- sessions ------------------------------- */
 
     [McpServerTool(Name = "list_sessions", ReadOnly = true),
@@ -308,13 +427,14 @@ public sealed class ForemanTools(
         [Description("What the agent should do.")] string message,
         [Description("A short title. Leave out to use the start of the message.")] string? title = null,
         [Description("Worker id or name that must run it. Leave out for whichever of the user's workers comes first.")] string? worker = null,
+        [Description("A goal of the project the session works towards. Leave out for none.")] Guid? goalId = null,
         CancellationToken ct = default) =>
         Run(async () =>
         {
             var acting = Acting;
             var projectId = await workspace.ResolveProject(acting, project, ct);
             Guid? workerId = worker is null ? null : (await workspace.ResolveWorker(acting, worker, ct)).Id;
-            return await workspace.StartSession(acting, projectId, workerId, title, message, ct);
+            return await workspace.StartSession(acting, projectId, workerId, title, message, ct, goalId);
         });
 
     [McpServerTool(Name = "send_message", Destructive = false),

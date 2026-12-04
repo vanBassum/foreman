@@ -26,6 +26,7 @@ import {
 } from "./api"
 import type {
   Checkout,
+  Goal,
   Process,
   ProcessAction,
   Project,
@@ -69,6 +70,8 @@ interface WorkspaceValue {
   actOnProcess: (process: Process, action: ProcessAction) => Promise<void>
   files: Record<string, string[]>
   sessions: Session[]
+  /** The projects' goals: those still to reach first. */
+  goals: Goal[]
 
   panes: Pane[]
   focusedPaneId: string
@@ -79,7 +82,9 @@ interface WorkspaceValue {
 
   /** The project the new-session dialog is open for ("" for no choice yet), or null when it is closed. */
   newSessionFor: string | null
-  startNewSession: (projectId?: string) => void
+  /** The goal the new session is to work towards, if it was started from one. */
+  newSessionGoal: string | null
+  startNewSession: (projectId?: string, goalId?: string) => void
   closeNewSession: () => void
   /** Resolves when the session is started and open; rejects (after a toast) when the API refuses. */
   createSession: (input: NewSession) => Promise<void>
@@ -99,6 +104,7 @@ const EMPTY: Workspace = {
   checkouts: [],
   sessions: [],
   processes: [],
+  goals: [],
 }
 const NO_FILES: Record<string, string[]> = {}
 
@@ -133,6 +139,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [storedPanes, setPanes] = useState<Pane[]>(loadPanes)
   const [focusedPaneId, setFocusedPaneId] = useState(storedPanes[0].id)
   const [newSessionFor, setNewSessionFor] = useState<string | null>(null)
+  const [newSessionGoal, setNewSessionGoal] = useState<string | null>(null)
 
   // Until the API has answered, nothing is known to be gone.
   const panes = useMemo(
@@ -297,13 +304,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       actOnProcess,
       files: NO_FILES,
       sessions: data.sessions,
+      goals: data.goals ?? [],
       panes,
       focusedPaneId: focused.id,
       focusPane: setFocusedPaneId,
       openSession,
       closeTab,
       newSessionFor,
-      startNewSession: (projectId) => setNewSessionFor(projectId ?? ""),
+      newSessionGoal,
+      startNewSession: (projectId, goalId) => {
+        setNewSessionFor(projectId ?? "")
+        setNewSessionGoal(goalId ?? null)
+      },
       closeNewSession: () => setNewSessionFor(null),
       createSession,
       send,
@@ -318,6 +330,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       openSession,
       closeTab,
       newSessionFor,
+      newSessionGoal,
       createSession,
       send,
       answer,
@@ -334,6 +347,7 @@ const ERROR_TEXT: Partial<Record<string, TranslationKey>> = {
   project_not_found: "workspace.error.projectGone",
   not_waiting: "workspace.error.notWaiting",
   message_too_long: "workspace.error.tooLong",
+  goal_not_found: "workspace.error.goalGone",
 }
 
 export function useWorkspace(): WorkspaceValue {
