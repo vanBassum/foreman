@@ -11,12 +11,19 @@ export function AuthGuard({ children }: { children: ReactNode }) {
   const location = useLocation()
 
   if (!ready) {
-    return <div className="flex h-svh items-center justify-center text-sm text-muted-foreground">{t("common.loading")}</div>
+    return (
+      <div className="flex h-svh items-center justify-center text-sm text-muted-foreground">
+        {t("common.loading")}
+      </div>
+    )
   }
 
   if (!user) {
     const returnUrl = location.pathname + location.search + location.hash
-    const target = returnUrl !== "/" ? `/login?returnUrl=${encodeURIComponent(returnUrl)}` : "/login"
+    const target =
+      returnUrl !== "/"
+        ? `/login?returnUrl=${encodeURIComponent(returnUrl)}`
+        : "/login"
     return <Navigate to={target} replace />
   }
 

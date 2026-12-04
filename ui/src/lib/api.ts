@@ -49,20 +49,25 @@ export async function apiFetch<T>(
   const method = (init.method ?? "GET").toUpperCase()
   const headers: Record<string, string> = { Accept: "application/json" }
   if (!SAFE_METHODS.has(method)) headers[CSRF_HEADER] = "1"
-  if (init.file !== undefined) headers["Content-Type"] = init.file.type || "application/octet-stream"
+  if (init.file !== undefined)
+    headers["Content-Type"] = init.file.type || "application/octet-stream"
   else if (init.body !== undefined) headers["Content-Type"] = "application/json"
 
   const response = await fetch(path, {
     method,
     headers,
-    body: init.file ?? (init.body === undefined ? undefined : JSON.stringify(init.body)),
+    body:
+      init.file ??
+      (init.body === undefined ? undefined : JSON.stringify(init.body)),
     credentials: "same-origin",
     cache: "no-store",
     redirect: "error",
-    signal: init.signal ?? (init.file ? undefined : AbortSignal.timeout(15_000)),
+    signal:
+      init.signal ?? (init.file ? undefined : AbortSignal.timeout(15_000)),
   })
 
-  if (response.status === 401) unauthorizedListeners.forEach((listener) => listener())
+  if (response.status === 401)
+    unauthorizedListeners.forEach((listener) => listener())
 
   if (!response.ok) {
     let code: string | null = null
@@ -103,12 +108,20 @@ export interface User {
  * to Authentik and, after the round trip, back to `returnUrl`.
  */
 export function startLogin(returnUrl: string) {
-  window.location.assign(`/api/auth/login?returnUrl=${encodeURIComponent(safeReturnUrl(returnUrl))}`)
+  window.location.assign(
+    `/api/auth/login?returnUrl=${encodeURIComponent(safeReturnUrl(returnUrl))}`
+  )
 }
 
 /** Only a path on this site; the API checks the same rules again. */
 export function safeReturnUrl(raw: string | null | undefined): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/"
+  if (
+    !raw ||
+    !raw.startsWith("/") ||
+    raw.startsWith("//") ||
+    raw.includes("\\")
+  )
+    return "/"
   if (/^\/api(\/|\?|$)/i.test(raw) || raw.startsWith("/login")) return "/"
   return raw
 }

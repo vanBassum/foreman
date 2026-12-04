@@ -1,7 +1,19 @@
-import { createContext, useCallback, useContext, useEffect, type ReactNode } from "react"
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  type ReactNode,
+} from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 
-import { ApiError, apiFetch, onUnauthorized, startLogin, type Me } from "@/lib/api"
+import {
+  ApiError,
+  apiFetch,
+  onUnauthorized,
+  startLogin,
+  type Me,
+} from "@/lib/api"
 
 interface AuthContextValue {
   /** False until the first /api/auth/me answer. */
@@ -28,7 +40,12 @@ async function fetchMe(): Promise<Me | null> {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
-  const me = useQuery({ queryKey: ME_KEY, queryFn: fetchMe, staleTime: Infinity, retry: false })
+  const me = useQuery({
+    queryKey: ME_KEY,
+    queryFn: fetchMe,
+    staleTime: Infinity,
+    retry: false,
+  })
 
   // A 401 anywhere means the session ended (logout elsewhere, expiry, blocked
   // account). Drop everything loaded for it; AuthGuard sends the user to /login.
@@ -36,7 +53,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () =>
       onUnauthorized(() => {
         if (queryClient.getQueryData(ME_KEY) == null) return
-        queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "auth" })
+        queryClient.removeQueries({
+          predicate: (query) => query.queryKey[0] !== "auth",
+        })
         queryClient.setQueryData(ME_KEY, null)
       }),
     [queryClient]
@@ -46,7 +65,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     try {
-      const result = await apiFetch<{ endSessionUrl: string | null }>("/api/auth/logout", { method: "POST" })
+      const result = await apiFetch<{ endSessionUrl: string | null }>(
+        "/api/auth/logout",
+        { method: "POST" }
+      )
       return result.endSessionUrl
     } catch {
       return null
@@ -57,7 +79,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient])
 
   return (
-    <AuthContext.Provider value={{ ready: me.status !== "pending", user: me.data ?? null, login, logout }}>
+    <AuthContext.Provider
+      value={{
+        ready: me.status !== "pending",
+        user: me.data ?? null,
+        login,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   )

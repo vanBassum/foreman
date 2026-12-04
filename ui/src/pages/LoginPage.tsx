@@ -50,7 +50,9 @@ export default function LoginPage() {
 
   if (!stay) {
     return (
-      <div className="flex h-svh items-center justify-center text-sm text-muted-foreground">{t("login.redirecting")}</div>
+      <div className="flex h-svh items-center justify-center text-sm text-muted-foreground">
+        {t("login.redirecting")}
+      </div>
     )
   }
 
@@ -63,7 +65,10 @@ export default function LoginPage() {
         </a>
         <Card>
           <CardContent className="flex flex-col items-center gap-4 text-center">
-            <p role={errorCode ? "alert" : undefined} className={errorCode ? "text-sm text-destructive" : "text-sm"}>
+            <p
+              role={errorCode ? "alert" : undefined}
+              className={errorCode ? "text-sm text-destructive" : "text-sm"}
+            >
               {t(message)}
             </p>
             <Button disabled={!ready} onClick={() => login(returnUrl)}>
