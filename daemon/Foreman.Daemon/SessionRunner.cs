@@ -27,7 +27,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
 
             var (failed, error, transcript) = await RunClaude(job, folder, branch, ct);
             await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed, error, ct,
-                transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit));
+                transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -58,6 +58,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         // The session's model; the daemon's own setting only for a Foreman that does not send one.
         var model = !string.IsNullOrWhiteSpace(job.Model) ? job.Model : options.Claude.Model;
         if (!string.IsNullOrWhiteSpace(model)) arguments.AddRange(["--model", model]);
+        // Wins over the effortLevel of the machine's Claude Code settings.
+        if (!string.IsNullOrWhiteSpace(job.Effort)) arguments.AddRange(["--effort", job.Effort]);
         if (job.AgentSessionId is { } resume) arguments.AddRange(["--resume", resume]);
         // The session's long-running processes, through the daemon's own MCP server.
         using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder, token => folders.PrepareProject(job, token)));

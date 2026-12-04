@@ -40,6 +40,26 @@ public sealed class AgentTranscriptTests
     }
 
     [Fact]
+    public void It_adds_up_what_the_turn_used()
+    {
+        var transcript = new AgentTranscript(Folder);
+        Assert.Null(transcript.Usage);
+        // One call streams a line per block, its usage on each: counted once, as last given.
+        transcript.Read(Json("{'type':'assistant','message':{'id':'m1','usage':{'input_tokens':2,'cache_creation_input_tokens':1000,'cache_read_input_tokens':50000,'output_tokens':10},'content':[]}}"));
+        transcript.Read(Json("{'type':'assistant','message':{'id':'m1','usage':{'input_tokens':2,'cache_creation_input_tokens':1000,'cache_read_input_tokens':50000,'output_tokens':300},'content':[]}}"));
+        transcript.Read(Json("{'type':'assistant','message':{'id':'m2','usage':{'input_tokens':1,'cache_creation_input_tokens':500,'cache_read_input_tokens':51000,'output_tokens':100},'content':[]}}"));
+        // A subagent's call counts too, but not for the main context's peak.
+        transcript.Read(Json("{'type':'assistant','parent_tool_use_id':'t1','message':{'id':'s1','usage':{'input_tokens':5,'cache_read_input_tokens':90000,'output_tokens':5},'content':[]}}"));
+        Assert.Equal(new TurnUsage(3, 8, 405, 191000, 1500, 51601), transcript.Usage);
+
+        // The result's sum over every model wins: it knows calls the stream did not show.
+        transcript.Read(Json("{'type':'result','subtype':'success','result':'ok','modelUsage':{" +
+            "'claude-haiku':{'inputTokens':100,'outputTokens':50,'cacheReadInputTokens':0,'cacheCreationInputTokens':0}," +
+            "'claude-opus':{'inputTokens':8,'outputTokens':405,'cacheReadInputTokens':191000,'cacheCreationInputTokens':1500}}}"));
+        Assert.Equal(new TurnUsage(3, 108, 455, 191000, 1500, 51601), transcript.Usage);
+    }
+
+    [Fact]
     public void Text_goes_out_at_once_with_the_tools_used_before_it()
     {
         var transcript = new AgentTranscript(Folder);

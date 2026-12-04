@@ -128,9 +128,11 @@ export function modelName(id: string) {
 }
 
 export const tokens = (n: number) =>
-  n >= 1_000_000
-    ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
-    : `${Math.round(n / 1000)}k`
+  n < 1000
+    ? `${n}`
+    : n >= 1_000_000
+      ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
+      : `${Math.round(n / 1000)}k`
 
 /**
  * How full the agent's context is: a small bar and "52k / 200k". Amber past

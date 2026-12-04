@@ -84,12 +84,15 @@ public sealed class ForemanTools(
         "A project has goals (list_goals, create_goal, update_goal): what it means to reach, with a status you set " +
         "(open, inProgress, done, cancelled); a session can work towards one goal (start_session with goalId, link_session_to_goal), " +
         "and a goal shows how many of its sessions are queued, running, waiting, idle or failed. " +
-        "A session's agent runs on a model with a context limit: Claude Opus 5.5 and 400k tokens unless chosen otherwise. " +
-        "list_models gives the choices; pick them in start_session (model, contextLimit) or change them for a session's next turn with set_session_model. " +
+        "A session's agent runs on a model, at an effort level, within a context limit: Claude Opus 5.5, medium effort and 200k tokens unless chosen otherwise; " +
+        "Claude Code compacts the conversation when it reaches the limit. " +
+        "list_models gives the choices; pick them in start_session (model, effort, contextLimit) or change them for a session's next turn with set_session_model. " +
+        "A session's usage says what its agent has spent: model calls, tokens in and out, and tokens read from and written to the prompt cache; " +
+        "every call reads the whole conversation again, so a long conversation costs on every call. " +
         "How many sessions run at once on a worker is its limit (get_worker_limit, set_worker_limit); more stay queued until a place frees up. " +
         "Keep sessions focused: a session's agent carries its whole conversation along, and contextTokens of contextWindow says how full it is. " +
-        "Start a new session (start_session, with a short summary of what it needs to know) for a new piece of work, " +
-        "and when a session's context is more than about half full; send_message only for follow-ups on the same work. " +
+        "Start a new session (start_session, with a short summary of what it needs to know) for each separate piece of work, " +
+        "and when a session's context is more than about half full; send_message only for follow-ups that need what the session has built up. " +
         "Agents run dev servers as processes: list_processes gives them with links for the user's browser, process_output their output, " +
         "and app_link a link you can fetch or browse yourself to test an app. " +
         "The tools act with the rights of the person who connected you, and everything you do shows as done by you on their behalf.";
@@ -100,7 +103,10 @@ public sealed class ForemanTools(
 
     private const string ContextLimitParameter =
         "How many tokens the agent's conversation may grow to before it is compacted, 100000 to 1000000: " +
-        "200000, 400000 (default), 600000, 800000 or 1000000.";
+        "100000, 200000 (default), 400000, 600000, 800000 or 1000000.";
+
+    private const string EffortParameter =
+        "How thoroughly the agent works, and so how many tokens it spends: low, medium (default), high, xhigh or max.";
 
     /// <summary>Lines process_output returns when not asked for a number.</summary>
     public const int DefaultOutputLines = 100;
@@ -440,30 +446,32 @@ public sealed class ForemanTools(
         [Description("A goal of the project the session works towards. Leave out for none.")] Guid? goalId = null,
         [Description(ModelParameter + " Leave out for the default.")] string? model = null,
         [Description(ContextLimitParameter + " Leave out for the default.")] int? contextLimit = null,
+        [Description(EffortParameter + " Leave out for the default.")] string? effort = null,
         CancellationToken ct = default) =>
         Run(async () =>
         {
             var acting = Acting;
             var projectId = await workspace.ResolveProject(acting, project, ct);
             Guid? workerId = worker is null ? null : (await workspace.ResolveWorker(acting, worker, ct)).Id;
-            return await workspace.StartSession(acting, projectId, workerId, title, message, ct, goalId, model, contextLimit);
+            return await workspace.StartSession(acting, projectId, workerId, title, message, ct, goalId, model, contextLimit, effort);
         });
 
     [McpServerTool(Name = "list_models", ReadOnly = true),
-     Description("The models a session's agent can run on, and the context limits to choose from, with the defaults " +
-                 "(Claude Opus 5.5, 400k tokens). Pass them to start_session or set_session_model.")]
+     Description("The models a session's agent can run on, the effort levels and the context limits to choose from, with the defaults " +
+                 "(Claude Opus 5.5, medium effort, 200k tokens). Pass them to start_session or set_session_model.")]
     public AgentModelOptionsDto ListModels() => AgentModels.Options;
 
     [McpServerTool(Name = "set_session_model", Destructive = false),
-     Description("Changes the model and/or context limit a session's agent runs with, from its next turn on; what you leave out stays. " +
+     Description("Changes the model, effort and/or context limit a session's agent runs with, from its next turn on; what you leave out stays. " +
                  "The conversation goes on as it was. A context limit below what the conversation already holds makes the agent compact it at its next turn. " +
                  "See list_models for the choices.")]
     public Task<SessionDto> SetSessionModel(
         Guid sessionId,
         [Description(ModelParameter)] string? model = null,
         [Description(ContextLimitParameter)] int? contextLimit = null,
+        [Description(EffortParameter)] string? effort = null,
         CancellationToken ct = default) =>
-        Run(async () => await workspace.SetSessionModel(Acting, sessionId, model, contextLimit, ct));
+        Run(async () => await workspace.SetSessionModel(Acting, sessionId, model, contextLimit, ct, effort));
 
     [McpServerTool(Name = "send_message", Destructive = false),
      Description("Sends the agent in a session a message: more work, a correction, a follow-up on the same work. An idle or failed session is queued again. " +

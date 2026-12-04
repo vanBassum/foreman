@@ -36,7 +36,18 @@ public sealed record FinishInput(
     bool Failed,
     string? Error,
     int? ContextTokens = null,
-    int? ContextWindow = null);
+    int? ContextWindow = null,
+    TurnUsageInput? Usage = null);
+
+/// <summary>What the agent used in one turn, its subagents included.</summary>
+/// <param name="PeakContextTokens">The most its context held at one call of the turn.</param>
+public sealed record TurnUsageInput(
+    int Calls,
+    long InputTokens,
+    long OutputTokens,
+    long CacheReadTokens,
+    long CacheWriteTokens,
+    int? PeakContextTokens = null);
 
 /// <summary>An RFC 8628 style error for the daemon's pairing poll.</summary>
 public sealed record PairingErrorDto([property: JsonPropertyName("error")] string Error);
@@ -212,7 +223,7 @@ public static class WorkerEndpoints
         daemon.MapPost("/sessions/{id:guid}/finish", async (Guid id, FinishInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
             {
                 await workers.Finish(WorkerTokenHandler.GetWorkerId(http.User), id, input.HandledThrough, input.AgentSessionId, input.Failed, input.Error, ct);
-                await workers.ReportContext(WorkerTokenHandler.GetWorkerId(http.User), id, input.ContextTokens, input.ContextWindow, ct);
+                await workers.ReportContext(WorkerTokenHandler.GetWorkerId(http.User), id, input.ContextTokens, input.ContextWindow, ct, input.Usage);
                 return Results.NoContent();
             })
             .WithName("Worker_Finish");

@@ -32,7 +32,8 @@ public sealed record JobMessageDto(long Id, string From, string Text);
 /// working folder it has on this worker (null the first time), and the
 /// messages to pass on to the agent. <see cref="Model"/> and
 /// <see cref="ContextLimit"/>: what the agent runs on, and how far its
-/// conversation may grow before it is compacted.
+/// conversation may grow before it is compacted; <see cref="Effort"/>: how
+/// thoroughly it works (Claude Code's --effort).
 /// </summary>
 public sealed record WorkerJobDto(
     Guid SessionId,
@@ -44,7 +45,8 @@ public sealed record WorkerJobDto(
     string? Title = null,
     Guid ProjectId = default,
     string? Model = null,
-    int? ContextLimit = null);
+    int? ContextLimit = null,
+    string? Effort = null);
 
 /// <summary><see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.</summary>
 public sealed record PollResultDto(
@@ -268,7 +270,8 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             session.Title,
             project.Id,
             AgentModels.ModelOf(session.Model),
-            AgentModels.ContextLimitOf(session.ContextLimit));
+            AgentModels.ContextLimitOf(session.ContextLimit),
+            AgentModels.EffortOf(session.Effort));
     }
 
     /// <summary>The project of each of these sessions, for processes a daemon reports by session only.</summary>
@@ -348,14 +351,26 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         await db.SaveChangesAsync(ct);
     }
 
-    /// <summary>How full the agent's context is, as the turn ended. Left as it was when the worker does not say.</summary>
-    public async Task ReportContext(Guid workerId, Guid sessionId, int? tokens, int? window, CancellationToken ct)
+    /// <summary>
+    /// How full the agent's context is as the turn ended, and what the turn used,
+    /// added to the session's totals. Left as it was when the worker does not say.
+    /// </summary>
+    public async Task ReportContext(Guid workerId, Guid sessionId, int? tokens, int? window, CancellationToken ct, TurnUsageInput? usage = null)
     {
-        if (tokens is not > 0 && window is not > 0) return;
+        if (tokens is not > 0 && window is not > 0 && usage is null) return;
         var session = await db.AgentSessions.SingleOrDefaultAsync(s => s.Id == sessionId && s.WorkerId == workerId, ct);
         if (session is null) return;
         if (tokens is > 0) session.ContextTokens = tokens;
         if (window is > 0) session.ContextWindow = window;
+        if (usage is not null)
+        {
+            session.UsageCalls += Math.Max(usage.Calls, 0);
+            session.UsageInputTokens += Math.Max(usage.InputTokens, 0);
+            session.UsageOutputTokens += Math.Max(usage.OutputTokens, 0);
+            session.UsageCacheReadTokens += Math.Max(usage.CacheReadTokens, 0);
+            session.UsageCacheWriteTokens += Math.Max(usage.CacheWriteTokens, 0);
+            if (usage.PeakContextTokens is int peak && peak > (session.PeakContextTokens ?? 0)) session.PeakContextTokens = peak;
+        }
         await db.SaveChangesAsync(ct);
     }
 

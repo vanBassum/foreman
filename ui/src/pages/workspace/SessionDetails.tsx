@@ -178,6 +178,7 @@ export function SessionInfo({
           <Row label={t("details.model")}>
             {t("details.modelValue", {
               model: modelName(session.model),
+              effort: session.effort,
               limit: tokens(session.contextLimit),
             })}
           </Row>
@@ -201,6 +202,29 @@ export function SessionInfo({
           <SessionGoal session={session} />
         </Row>
       </Block>
+
+      {session.usage?.calls ? (
+        <Block title={t("details.usage")}>
+          <div title={t("details.usageHint")} className="flex flex-col gap-2">
+            <Row label={t("details.usageCalls")}>
+              {session.usage.calls.toLocaleString()}
+            </Row>
+            <Row label={t("details.usageInOut")}>
+              {tokens(session.usage.inputTokens)} /{" "}
+              {tokens(session.usage.outputTokens)}
+            </Row>
+            <Row label={t("details.usageCache")}>
+              {tokens(session.usage.cacheReadTokens)} /{" "}
+              {tokens(session.usage.cacheWriteTokens)}
+            </Row>
+            {session.usage.peakContextTokens ? (
+              <Row label={t("details.usagePeak")}>
+                {tokens(session.usage.peakContextTokens)}
+              </Row>
+            ) : null}
+          </div>
+        </Block>
+      ) : null}
 
       <Block title={t("details.activity")}>
         {activity.length ? (

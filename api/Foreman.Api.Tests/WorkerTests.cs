@@ -150,7 +150,7 @@ public sealed class WorkerTests : IDisposable
         Assert.Equal("Add a health check.", Assert.Single(job.Messages).Text);
         Assert.Equal("ann@example.com", job.Messages[0].From);
         // Nothing chosen: the default model and context limit.
-        Assert.Equal(("claude-opus-5-5", 400_000), (job.Model, job.ContextLimit));
+        Assert.Equal(("claude-opus-5-5", 200_000, "medium"), (job.Model, job.ContextLimit, job.Effort));
 
         await Read<CheckoutDto>(await Daemon($"/api/worker/sessions/{session.Id}/checkout", token, new { path = "/work/foreman/s1", branch = "foreman/s1" }));
         await Read<AgentMessageResultDto>(await Daemon($"/api/worker/sessions/{session.Id}/messages", token, new { text = "Done.", steps = new[] { "Edit api/Program.cs" } }));
@@ -174,8 +174,14 @@ public sealed class WorkerTests : IDisposable
         Assert.Equal(HttpStatusCode.NoContent, (await Daemon($"/api/worker/sessions/{session.Id}/title", token, new { title = "Health check with tests" })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Daemon($"/api/worker/sessions/{session.Id}/title", token, new { title = " " })).StatusCode);
 
-        await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new { handledThrough = next.Messages[^1].Id, failed = false, contextTokens = 52000, contextWindow = 200000 });
+        await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new
+        {
+            handledThrough = next.Messages[^1].Id, failed = false, contextTokens = 52000, contextWindow = 200000,
+            usage = new { calls = 12, inputTokens = 30, outputTokens = 4000, cacheReadTokens = 500_000, cacheWriteTokens = 60_000, peakContextTokens = 58_000 },
+        });
         var workspace = await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann));
+        // What the turn used, on top of what it had: the earlier turn reported none.
+        Assert.Equal(new SessionUsageDto(12, 30, 4000, 500_000, 60_000, 58_000), workspace.Sessions.Single().Usage);
         Assert.Equal(AgentSessionStatus.Idle, workspace.Sessions.Single().Status);
         Assert.Equal(("Health check with tests", 52000, 200000),
             (workspace.Sessions.Single().Title, workspace.Sessions.Single().ContextTokens, workspace.Sessions.Single().ContextWindow));

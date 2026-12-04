@@ -170,6 +170,7 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             e.Property(s => s.StartedByClient).HasMaxLength(McpClient.NameMaxLength);
             e.Property(s => s.AgentSessionId).HasMaxLength(200);
             e.Property(s => s.Model).HasMaxLength(AgentModels.IdMaxLength);
+            e.Property(s => s.Effort).HasMaxLength(AgentModels.EffortMaxLength);
             e.HasIndex(s => s.Status);
             // A worker that goes leaves its sessions, to be taken up by another.
             e.HasOne<Worker>().WithMany().HasForeignKey(s => s.WorkerId).OnDelete(DeleteBehavior.SetNull);
