@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
 using Foreman.Api.Mcp;
+using Foreman.Api.Workers;
 
 namespace Foreman.Api.Workspace;
 
@@ -54,7 +55,8 @@ public sealed record WorkspaceDto(
     IReadOnlyList<ProjectDto> Projects,
     IReadOnlyList<WorkerDto> Workers,
     IReadOnlyList<CheckoutDto> Checkouts,
-    IReadOnlyList<SessionDto> Sessions);
+    IReadOnlyList<SessionDto> Sessions,
+    IReadOnlyList<ProcessDto> Processes);
 
 /// <summary>
 /// A request the workspace refuses. <see cref="Code"/> is the machine code the
@@ -98,7 +100,12 @@ public sealed record Acting(Guid UserId, string? Client)
 /// only that user's projects and workers and what is in them. Someone else's
 /// is answered as not found, so its existence does not leak.
 /// </summary>
-public sealed class WorkspaceService(ForemanDbContext db, TimeProvider clock, AuditLog audit)
+public sealed class WorkspaceService(
+    ForemanDbContext db,
+    TimeProvider clock,
+    AuditLog audit,
+    WorkerProcesses processes,
+    Forwarding.Forwarding forwarding)
 {
     /// <summary>A worker counts as online this long after its last sign of life.</summary>
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(60);
@@ -136,7 +143,16 @@ public sealed class WorkspaceService(ForemanDbContext db, TimeProvider clock, Au
         var checkouts = await Checkouts(acting).OrderBy(c => c.Branch)
             .Select(c => new CheckoutDto(c.Id, c.ProjectId, c.WorkerId, c.Branch, c.Path)).ToListAsync(ct);
         var sessions = await ListSessions(acting, null, null, ct);
-        return new WorkspaceDto(projects, workers, checkouts, sessions);
+        return new WorkspaceDto(projects, workers, checkouts, sessions, processes.Of(workers.Select(w => w.Id)));
+    }
+
+    /// <summary>Asks a worker's daemon to stop, restart or remove one of its processes (at its next poll).</summary>
+    public async Task AskProcess(Acting acting, Guid workerId, Guid processId, string? action, CancellationToken ct)
+    {
+        if (!await Workers(acting).AnyAsync(w => w.Id == workerId, ct)) throw WorkspaceException.NotFound("worker");
+        if (!processes.Has(workerId, processId)) throw WorkspaceException.NotFound("process");
+        if (action is null || !WorkerProcesses.Actions.Contains(action)) throw WorkspaceException.Invalid("action_invalid");
+        processes.Ask(workerId, processId, action);
     }
 
     public async Task<List<ProjectDto>> ListProjects(Acting acting, CancellationToken ct)
@@ -336,6 +352,10 @@ public sealed class WorkspaceService(ForemanDbContext db, TimeProvider clock, Au
         db.Workers.Remove(worker);
         audit.Add(AuditTypes.WorkerRemoved, acting.UserId, detail: $"worker={worker.Id} name={worker.Name}");
         await db.SaveChangesAsync(ct);
+        // Its token no longer counts, but a tunnel it opened before would stay
+        // open, and with it the apps and their WebSockets: close it now.
+        forwarding.Revoke(worker.Id);
+        processes.Forget(worker.Id);
     }
 
     public static string ValidWorkerName(string? raw)

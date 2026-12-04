@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
 import { appUrl, mentionedPorts } from "./apps"
+import { ProcessDot } from "./ProcessBits"
 
 import type { Message, Session } from "./model"
 import { StartedBy, StatusBadge, useClockTime, useTimeAgo } from "./SessionBits"
@@ -141,7 +142,9 @@ export function SessionDetails({
         </Row>
       </Block>
 
-      {worker && <Apps workerId={worker.id} messages={messages} />}
+      {worker && (
+        <Apps workerId={worker.id} sessionId={session.id} messages={messages} />
+      )}
 
       <Block title={t("details.activity")}>
         {activity.length ? (
@@ -168,39 +171,100 @@ export function SessionDetails({
   )
 }
 
+function AppLink({
+  workerId,
+  port,
+  label,
+}: {
+  workerId: string
+  port: number
+  label?: string
+}) {
+  return (
+    <a
+      href={appUrl(workerId, { port, path: "/" })}
+      target="_blank"
+      rel="noreferrer"
+      className="flex items-center gap-2 rounded-md px-1 py-1 text-xs hover:bg-muted"
+    >
+      <AppWindow className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate">
+        {label && <span className="font-medium">{label} </span>}
+        <span className="font-mono text-muted-foreground">
+          localhost:{port}
+        </span>
+      </span>
+      <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
+    </a>
+  )
+}
+
 /**
- * The apps the agent started on the worker (the localhost addresses it
- * mentioned), and any other port, opened through Foreman in a new tab.
+ * The apps of the session, opened through Foreman in a new tab: what its
+ * processes listen on (the daemon reads their addresses from their output),
+ * the localhost addresses the agent mentioned, and any other port.
  */
 function Apps({
   workerId,
+  sessionId,
   messages,
 }: {
   workerId: string
+  sessionId: string
   messages: Message[]
 }) {
   const { t } = useTranslation()
+  const { processes } = useWorkspace()
   const [port, setPort] = useState("")
-  const ports = mentionedPorts(messages)
+  const own = processes.filter((p) => p.sessionId === sessionId)
+  const served = new Set(
+    own.filter((p) => p.status === "running").flatMap((p) => p.ports)
+  )
+  const mentioned = mentionedPorts(messages).filter((p) => !served.has(p))
   const valid =
     /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535
 
   return (
     <Block title={t("details.apps")}>
-      {ports.length > 0 && (
+      {own.length > 0 && (
         <ul className="flex flex-col gap-1">
-          {ports.map((p) => (
-            <li key={p}>
-              <a
-                href={appUrl(workerId, { port: p, path: "/" })}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-2 rounded-md px-1 py-1 text-xs hover:bg-muted"
+          {own.map((p) =>
+            p.status === "running" && p.ports.length > 0 ? (
+              p.ports.map((listening) => (
+                <li key={`${p.id}-${listening}`}>
+                  <AppLink
+                    workerId={p.workerId}
+                    port={listening}
+                    label={p.name}
+                  />
+                </li>
+              ))
+            ) : (
+              <li
+                key={p.id}
+                className="flex items-center gap-2 px-1 py-1 text-xs text-muted-foreground"
               >
-                <AppWindow className="size-4 shrink-0 text-muted-foreground" />
-                <span className="flex-1 font-mono">localhost:{p}</span>
-                <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
-              </a>
+                <ProcessDot status={p.status} />
+                <span className="font-medium text-foreground">{p.name}</span>
+                <span className="truncate">
+                  {p.status === "running"
+                    ? t("details.processStarting")
+                    : t(
+                        p.status === "failed"
+                          ? "details.processFailed"
+                          : "details.processStopped"
+                      )}
+                </span>
+              </li>
+            )
+          )}
+        </ul>
+      )}
+      {mentioned.length > 0 && (
+        <ul className="flex flex-col gap-1">
+          {mentioned.map((p) => (
+            <li key={p}>
+              <AppLink workerId={workerId} port={p} />
             </li>
           ))}
         </ul>

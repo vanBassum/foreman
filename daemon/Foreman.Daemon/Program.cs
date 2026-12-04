@@ -43,6 +43,10 @@ builder.Services.AddSingleton<CredentialStore>();
 builder.Services.AddSingleton<SessionFolders>();
 builder.Services.AddSingleton<SessionRunner>();
 builder.Services.AddSingleton<AppTunnel>();
+builder.Services.AddSingleton<DevProcesses>();
+// Started before the daemon takes work: every turn of Claude Code gets its tools.
+builder.Services.AddSingleton<AgentToolServer>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentToolServer>());
 builder.Services.AddHostedService<Daemon>();
 
 builder.Build().Run();

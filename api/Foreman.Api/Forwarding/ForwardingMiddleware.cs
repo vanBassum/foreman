@@ -25,10 +25,6 @@ public sealed partial class ForwardingMiddleware(
     ILogger<ForwardingMiddleware> logger)
 {
     private static readonly TimeSpan HeadTimeout = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan OwnerCheck = TimeSpan.FromSeconds(30);
-
-    /// <summary>Recent owner checks: an app's page loads many files, the database need not answer each.</summary>
-    private readonly ConcurrentDictionary<(Guid, Guid), DateTimeOffset> _allowed = new();
 
     public Task InvokeAsync(HttpContext context) =>
         forwarding.Parse(context.Request.Host) is { } app ? Handle(context, app) : next(context);
@@ -78,21 +74,21 @@ public sealed partial class ForwardingMiddleware(
             return;
         }
 
-        if (context.WebSockets.IsWebSocketRequest) await ProxyWebSocket(context, app, tunnel);
+        if (context.WebSockets.IsWebSocketRequest) await ProxyWebSocket(context, app, tunnel, userId);
         else await ProxyHttp(context, app, tunnel);
     }
 
-    private async Task<bool> Allowed(HttpContext context, Guid userId, AppAddress app)
+    /// <summary>Whether the user still owns the worker and is not blocked; positive answers hold for <see cref="Forwarding.OwnerCheck"/>.</summary>
+    private async Task<bool> Allowed(HttpContext context, Guid userId, AppAddress app, CancellationToken ct = default)
     {
-        var now = clock.GetUtcNow();
-        var key = (userId, app.WorkerId);
-        if (_allowed.TryGetValue(key, out var until) && until > now) return true;
+        if (forwarding.AllowedRecently(userId, app.WorkerId)) return true;
 
-        var db = context.RequestServices.GetRequiredService<ForemanDbContext>();
+        // A scope of its own: also asked from a WebSocket's watch, beside the request's other work.
+        await using var scope = context.RequestServices.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ForemanDbContext>();
         var allowed = await db.Workers.AnyAsync(w => w.Id == app.WorkerId && w.OwnerUserId == userId
-            && db.Users.Any(u => u.Id == userId && u.DisabledAt == null), context.RequestAborted);
-        if (allowed) _allowed[key] = now + OwnerCheck;
-        else _allowed.TryRemove(key, out _);
+            && db.Users.Any(u => u.Id == userId && u.DisabledAt == null), ct.CanBeCanceled ? ct : context.RequestAborted);
+        forwarding.Remember(userId, app.WorkerId, allowed);
         return allowed;
     }
 
@@ -232,7 +228,7 @@ public sealed partial class ForwardingMiddleware(
 
     /* ------------------------------ WebSocket ----------------------------- */
 
-    private async Task ProxyWebSocket(HttpContext context, AppAddress app, TunnelMux tunnel)
+    private async Task ProxyWebSocket(HttpContext context, AppAddress app, TunnelMux tunnel, Guid userId)
     {
         var id = Guid.NewGuid();
         var reader = tunnel.Register(id);
@@ -266,9 +262,21 @@ public sealed partial class ForwardingMiddleware(
                 if (socket.State == WebSocketState.Open)
                     await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, stop.Token);
             }, stop.Token);
-            await Task.WhenAny(up, down);
+            // A WebSocket (hot reload) stays open for hours: it ends once its user
+            // may no longer open the app (worker removed, user blocked).
+            var revoked = false;
+            var watch = Task.Run(async () =>
+            {
+                while (await Allowed(context, userId, app, stop.Token))
+                    await Task.Delay(Forwarding.OwnerCheck, clock, stop.Token);
+                revoked = true;
+            }, stop.Token);
+            await Task.WhenAny(up, down, watch);
             await stop.CancelAsync();
-            await Task.WhenAll(up, down).ContinueWith(_ => { }, TaskScheduler.Default);
+            await Task.WhenAll(up, down, watch).ContinueWith(_ => { }, TaskScheduler.Default);
+            if (revoked && socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Access to this app ended.", CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { }, TaskScheduler.Default);
         }
         catch (Exception e) when (e is OperationCanceledException or WebSocketException or IOException)
         {

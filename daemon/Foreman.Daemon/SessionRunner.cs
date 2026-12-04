@@ -6,7 +6,7 @@ namespace Foreman.Daemon;
 /// One turn of a session: make sure its folder is there, hand the new messages
 /// to Claude Code, pass on what it says and does, and report the turn over.
 /// </summary>
-public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, ILogger<SessionRunner> logger)
+public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, AgentToolServer tools, ILogger<SessionRunner> logger)
 {
     private const int ErrorTailLength = 2000;
 
@@ -56,6 +56,9 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         };
         if (!string.IsNullOrWhiteSpace(options.Claude.Model)) arguments.AddRange(["--model", options.Claude.Model]);
         if (job.AgentSessionId is { } resume) arguments.AddRange(["--resume", resume]);
+        // The session's long-running processes, through the daemon's own MCP server.
+        using var turnTools = tools.Open(job.SessionId, folder);
+        arguments.AddRange(["--mcp-config", turnTools.ConfigPath]);
 
         logger.LogInformation("Session {Session}: Claude Code in {Folder}", job.SessionId, folder);
         using var process = System.Diagnostics.Process.Start(Processes.StartInfo(options.Claude.Command, arguments, folder))
@@ -112,6 +115,9 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 .Append($". Each is a git worktree on the branch {branch}, made for this session only.");
         else
             context.Append("The project has no repositories yet: your working folder is empty.");
+        context.Append(" Start dev servers, APIs and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
+            .Append("they keep running after your turn, and the person gets a link in Foreman to every localhost address a process prints, to open and test it. ")
+            .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman.");
         return context.ToString();
     }
 }

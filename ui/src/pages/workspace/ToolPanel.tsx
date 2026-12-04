@@ -1,5 +1,14 @@
-import { useState } from "react"
-import { ChevronDown, ChevronUp, FileText } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import {
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  FileText,
+  Play,
+  RotateCw,
+  Square,
+  X,
+} from "lucide-react"
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
@@ -13,7 +22,9 @@ import {
 import type { TranslationKey } from "@/i18n"
 import { cn } from "@/lib/utils"
 
+import { appUrl } from "./apps"
 import type { Process } from "./model"
+import { ProcessDot } from "./ProcessBits"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
@@ -29,15 +40,97 @@ const TOOLS: { id: Tool; label: TranslationKey }[] = [
 ]
 const ALL = "all"
 
-const PROCESS_DOT: Record<Process["status"], string> = {
-  running: "bg-primary",
-  stopped: "bg-muted-foreground/40",
-  failed: "bg-destructive",
+function Terminal({ process: p }: { process: Process }) {
+  const { t } = useTranslation()
+  const { workers, sessions, actOnProcess } = useWorkspace()
+  const output = useRef<HTMLPreElement>(null)
+  const session = sessions.find((s) => s.id === p.sessionId)
+  const running = p.status === "running"
+
+  // Follow the output, unless the user scrolled up to read.
+  const last = p.output.at(-1)
+  useEffect(() => {
+    const el = output.current
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 48)
+      el.scrollTop = el.scrollHeight
+  }, [last, p.output.length])
+
+  return (
+    <div className="flex min-h-0 flex-col">
+      <div className="flex shrink-0 items-center gap-1.5 px-3 py-1 text-xs">
+        <ProcessDot status={p.status} />
+        <span className="min-w-0 truncate text-muted-foreground">
+          {workers.find((w) => w.id === p.workerId)?.name}
+          {session && ` · ${session.title}`} /
+        </span>
+        <span className="shrink-0 font-medium">{p.name}</span>
+        {running &&
+          p.ports.map((port) => (
+            <a
+              key={port}
+              href={appUrl(p.workerId, { port, path: "/" })}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex shrink-0 items-center gap-0.5 font-mono text-primary hover:underline"
+            >
+              :{port}
+              <ExternalLink className="size-3" />
+            </a>
+          ))}
+        {!running && p.exitCode !== null && (
+          <span className="shrink-0 text-muted-foreground">
+            {t("tools.exitCode", { code: p.exitCode })}
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title={t(running ? "tools.restart" : "tools.start")}
+            aria-label={t(running ? "tools.restart" : "tools.start")}
+            onClick={() => void actOnProcess(p, "restart")}
+          >
+            {running ? <RotateCw /> : <Play />}
+          </Button>
+          {running ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title={t("tools.stop")}
+              aria-label={t("tools.stop")}
+              onClick={() => void actOnProcess(p, "stop")}
+            >
+              <Square />
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title={t("tools.remove")}
+              aria-label={t("tools.remove")}
+              onClick={() => void actOnProcess(p, "remove")}
+            >
+              <X />
+            </Button>
+          )}
+        </span>
+      </div>
+      <pre
+        ref={output}
+        className="min-h-0 flex-1 overflow-auto px-3 pb-2 font-mono text-xs leading-relaxed"
+      >
+        <span className="text-muted-foreground">
+          {p.directory === "." ? "" : `${p.directory} `}&gt; {p.command}
+        </span>
+        {"\n"}
+        {p.output.join("\n")}
+      </pre>
+    </div>
+  )
 }
 
 function Terminals({ processes }: { processes: Process[] }) {
   const { t } = useTranslation()
-  const { workers } = useWorkspace()
   if (processes.length === 0)
     return (
       <p className="p-4 text-sm text-muted-foreground">
@@ -48,22 +141,7 @@ function Terminals({ processes }: { processes: Process[] }) {
   return (
     <div className="grid h-full auto-cols-[minmax(18rem,1fr)] grid-flow-col divide-x overflow-x-auto">
       {processes.map((p) => (
-        <div key={p.id} className="flex min-h-0 flex-col">
-          <div className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs">
-            <span
-              className={cn("size-1.5 rounded-full", PROCESS_DOT[p.status])}
-            />
-            <span className="text-muted-foreground">
-              {workers.find((w) => w.id === p.workerId)?.name} /
-            </span>
-            <span className="font-medium">{p.name}</span>
-          </div>
-          <pre className="min-h-0 flex-1 overflow-auto px-3 pb-2 font-mono text-xs leading-relaxed">
-            <span className="text-muted-foreground">&gt; {p.command}</span>
-            {"\n"}
-            {p.output.join("\n")}
-          </pre>
-        </div>
+        <Terminal key={p.id} process={p} />
       ))}
     </div>
   )

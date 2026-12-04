@@ -35,7 +35,10 @@ public sealed record Job(
     string? AgentSessionId,
     IReadOnlyList<JobMessage> Messages);
 
-public sealed record PollResult(Guid WorkerId, string WorkerName, IReadOnlyList<Job> Jobs);
+/// <summary>What the person asked for in the UI: "stop", "restart" or "remove" a process.</summary>
+public sealed record ProcessCommand(Guid ProcessId, string Action);
+
+public sealed record PollResult(Guid WorkerId, string WorkerName, IReadOnlyList<Job> Jobs, IReadOnlyList<ProcessCommand>? Commands = null);
 
 /// <summary>The API refused the daemon's token: the worker was removed, or its owner blocked.</summary>
 public sealed class UnpairedException() : Exception("The worker's token is no longer valid.");
@@ -43,7 +46,11 @@ public sealed class UnpairedException() : Exception("The worker's token is no lo
 /// <summary>The daemon's calls to Foreman.</summary>
 public sealed class ForemanClient(HttpClient http)
 {
-    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        // As the API writes and reads its enums: "running", not 0.
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
 
     public string? Token { get; set; }
 
@@ -62,8 +69,9 @@ public sealed class ForemanClient(HttpClient http)
         return error == "authorization_pending" ? null : throw new InvalidOperationException($"Pairing failed: {error ?? response.StatusCode.ToString()}.");
     }
 
-    public Task<PollResult> Poll(int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct) =>
-        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running }, ct);
+    /// <summary>Asks for work, and tells which sessions run and which processes there are.</summary>
+    public Task<PollResult> Poll(int capacity, IReadOnlyCollection<Guid> running, IReadOnlyList<DevProcessReport> processes, CancellationToken ct) =>
+        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes }, ct);
 
     public Task<Checkout> ReportCheckout(Guid sessionId, string path, string branch, CancellationToken ct) =>
         Send<Checkout>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/checkout", new { path, branch }, ct);

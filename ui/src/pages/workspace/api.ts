@@ -2,7 +2,14 @@ import { useQuery } from "@tanstack/react-query"
 
 import { apiFetch } from "@/lib/api"
 
-import type { Message, Project, Repository, Session, Workspace } from "./model"
+import type {
+  Message,
+  ProcessAction,
+  Project,
+  Repository,
+  Session,
+  Workspace,
+} from "./model"
 
 /* -------------------------------------------------------------------------- */
 /*  The workspace's calls to the API. Others change it too (an AI over MCP,   */
@@ -84,6 +91,17 @@ export const deleteWorker = (id: string) =>
   apiFetch<void>(`/api/workers/${encodeURIComponent(id)}`, {
     method: "DELETE",
   })
+
+/** The worker's daemon does it at its next poll, within a few seconds. */
+export const processAction = (
+  workerId: string,
+  processId: string,
+  action: ProcessAction
+) =>
+  apiFetch<void>(
+    `/api/workers/${encodeURIComponent(workerId)}/processes/${encodeURIComponent(processId)}`,
+    { method: "POST", body: { action } }
+  )
 
 /** A daemon asking to be paired, as the user sees it on /pair. */
 export interface Pairing {

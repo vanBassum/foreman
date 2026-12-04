@@ -115,6 +115,34 @@ public sealed partial class Forwarding(
 
     public TunnelMux? Tunnel(Guid workerId) => _tunnels.TryGetValue(workerId, out var mux) && mux.IsOpen ? mux : null;
 
+    /* ------------------------------ owner checks ---------------------------- */
+
+    /// <summary>How long a positive owner check holds: an app's page loads many files, the database need not answer each.</summary>
+    public static readonly TimeSpan OwnerCheck = TimeSpan.FromSeconds(30);
+
+    private readonly ConcurrentDictionary<(Guid User, Guid Worker), DateTimeOffset> _allowed = new();
+
+    public bool AllowedRecently(Guid userId, Guid workerId) =>
+        _allowed.TryGetValue((userId, workerId), out var until) && until > clock.GetUtcNow();
+
+    public void Remember(Guid userId, Guid workerId, bool allowed)
+    {
+        if (allowed) _allowed[(userId, workerId)] = clock.GetUtcNow() + OwnerCheck;
+        else _allowed.TryRemove((userId, workerId), out _);
+    }
+
+    /// <summary>
+    /// The worker was removed: its tunnel closes now, and with it every app
+    /// request and WebSocket going through it; app cookies for it no longer
+    /// pass the owner check.
+    /// </summary>
+    public void Revoke(Guid workerId)
+    {
+        foreach (var key in _allowed.Keys)
+            if (key.Worker == workerId) _allowed.TryRemove(key, out _);
+        if (_tunnels.TryRemove(workerId, out var mux)) mux.Close();
+    }
+
     /// <summary>Holds a daemon's tunnel until it closes; a newer one from the same worker replaces it.</summary>
     public async Task Serve(Guid workerId, WebSocket socket, CancellationToken ct)
     {

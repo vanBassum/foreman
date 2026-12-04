@@ -39,7 +39,10 @@ public sealed class AppTunnel(DaemonOptions options, ForemanClient client, ILogg
             {
                 using var socket = new ClientWebSocket();
                 socket.Options.SetRequestHeader("Authorization", $"Bearer {client.Token}");
-                socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
+                // Ping every 15 seconds and drop the socket when no pong comes in 15 more:
+                // after a network outage a half-open connection would otherwise hang for minutes.
+                socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+                socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(15);
                 await socket.ConnectAsync(url.Uri, ct);
                 logger.LogInformation("Apps on this machine can be opened through Foreman.");
                 backoff = TimeSpan.FromSeconds(1);

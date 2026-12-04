@@ -78,7 +78,9 @@ What an agent starts on a worker (a dev server on `localhost:5173`) opens in you
 - The daemon keeps a WebSocket open to Foreman (`/api/worker/tunnel`, with its worker token). Foreman sends requests for an app through it; the daemon makes them to `localhost` and sends the answers back. WebSockets go through as well, so a dev server's hot reload works.
 - Each app has a host of its own: `https://5173-<worker id>.foreman.example.nl` is port 5173 on that worker. Not a path under Foreman: an app is code an agent wrote, and on Foreman's origin its script could act with your Foreman session. Its own host also keeps apps that expect to sit at `/` (Vite, Next) working.
 - Only the worker's owner gets in. A link in the UI goes to `GET /api/forward/open`, which checks the worker is yours and hands the browser a one-time ticket (one minute) for the app's host; the app's host turns it into a cookie of its own (12 hours), valid for that one app. Foreman's own session cookie never reaches an app, and an app's cookies stay on its host.
-- Links to `localhost:<port>` in an agent's messages open the app; the session's details list them under **Apps**, with a box for any other port. A daemon started with `--Foreman:ForwardApps=false` forwards nothing.
+- Dev servers come up by themselves: the agent starts them through the daemon (see "Dev processes" in `daemon/README.md`), the daemon reads the addresses they print (`Local: http://localhost:5173/`), and the session's details list each one under **Apps** as a link. The **Terminals** panel shows their output, with stop and restart.
+- Links to `localhost:<port>` in an agent's messages open the app too, and **Apps** has a box for any other port. A daemon started with `--Foreman:ForwardApps=false` forwards nothing.
+- Removing a worker closes its tunnel at once, and with it every app request and WebSocket; open WebSockets are checked again every 30 seconds, so a blocked user loses them too. Both ends of the tunnel ping every 15 seconds and drop it after 15 more without an answer; the daemon then connects again.
 
 Hosting needs, besides what Foreman already has:
 

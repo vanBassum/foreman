@@ -17,6 +17,7 @@ import { ApiError } from "@/lib/api"
 import {
   answerSession,
   messagesKey,
+  processAction,
   sendMessage,
   startSession,
   useWorkspaceQuery,
@@ -26,6 +27,7 @@ import {
 import type {
   Checkout,
   Process,
+  ProcessAction,
   Project,
   Session,
   Worker,
@@ -61,8 +63,10 @@ interface WorkspaceValue {
   projects: Project[]
   workers: Worker[]
   checkouts: Checkout[]
-  /** From the daemon, which does not exist yet: empty for now. */
+  /** The long-running processes on the workers (dev servers), as their daemons report them. */
   processes: Process[]
+  /** Asks the process's daemon to stop, restart or remove it. */
+  actOnProcess: (process: Process, action: ProcessAction) => Promise<void>
   files: Record<string, string[]>
   sessions: Session[]
 
@@ -94,8 +98,8 @@ const EMPTY: Workspace = {
   workers: [],
   checkouts: [],
   sessions: [],
+  processes: [],
 }
-const NO_PROCESSES: Process[] = []
 const NO_FILES: Record<string, string[]> = {}
 
 function loadPanes(): Pane[] {
@@ -272,6 +276,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [refresh, reportError]
   )
 
+  const actOnProcess = useCallback(
+    async (process: Process, action: ProcessAction) => {
+      await processAction(process.workerId, process.id, action).catch(
+        reportError
+      )
+      refresh()
+    },
+    [refresh, reportError]
+  )
+
   const value = useMemo<WorkspaceValue>(
     () => ({
       loaded: query.data !== undefined,
@@ -279,7 +293,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       projects: data.projects,
       workers: data.workers,
       checkouts: data.checkouts,
-      processes: NO_PROCESSES,
+      processes: data.processes ?? [],
+      actOnProcess,
       files: NO_FILES,
       sessions: data.sessions,
       panes,
@@ -306,6 +321,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       createSession,
       send,
       answer,
+      actOnProcess,
     ]
   )
 

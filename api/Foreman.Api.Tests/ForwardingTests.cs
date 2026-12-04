@@ -186,4 +186,41 @@ public sealed class ForwardingTests : IDisposable
         var reply = await TunnelMux.ReceiveMessage(socket, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
         Assert.Equal("PING", Encoding.UTF8.GetString(reply!.Value.Data));
     }
+
+    [Fact]
+    public async Task Removing_the_worker_ends_its_tunnel_its_open_websockets_and_the_app_cookie()
+    {
+        var (ann, worker) = await Owner();
+        var access = await Access(ann, worker);
+        await Daemon(worker, async (mux, open, frames) =>
+        {
+            var head = open.Json<OpenHead>();
+            if (head.WebSocket)
+            {
+                await mux.SendJson(open.Stream, FrameKind.Head, new ResponseHead(101, []), CancellationToken.None);
+                while (await TunnelMux.Next(frames, CancellationToken.None) is { Kind: FrameKind.WsMessage }) { }
+                return;
+            }
+            while (await TunnelMux.Next(frames, CancellationToken.None) is { Kind: not FrameKind.End }) { }
+            await mux.SendJson(open.Stream, FrameKind.Head, new ResponseHead(200, []), CancellationToken.None);
+            await mux.Send(open.Stream, FrameKind.End, CancellationToken.None);
+        });
+
+        var client = _factory.Server.CreateWebSocketClient();
+        client.ConfigureRequest = r => r.Headers.Cookie = access;
+        using var hmr = await client.ConnectAsync(new Uri($"wss://5173-{worker:N}.foreman.test/hmr"), CancellationToken.None);
+        Assert.Equal(HttpStatusCode.OK, (await Get(App(worker) + "/", appCookie: access)).StatusCode);
+
+        var removed = await _client.SendAsync(_factory.Request(HttpMethod.Delete, $"/api/workers/{worker}", ann));
+        Assert.Equal(HttpStatusCode.NoContent, removed.StatusCode);
+
+        // The browser's WebSocket ends at once, not when the daemon notices.
+        Assert.Null(await TunnelMux.ReceiveMessage(hmr, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token));
+        Assert.Null(_factory.Services.GetRequiredService<Forwarding.Forwarding>().Tunnel(worker));
+
+        // The app cookie is still signed, but no longer lets anyone in.
+        var after = await Get(App(worker) + "/", appCookie: access);
+        Assert.Equal(HttpStatusCode.Redirect, after.StatusCode);
+        Assert.StartsWith($"{ForemanApiFactory.Origin}/api/forward/open", after.Headers.Location!.ToString());
+    }
 }

@@ -83,20 +83,28 @@ export interface Workspace {
   checkouts: Checkout[]
   /** Most recently changed first. */
   sessions: Session[]
+  /** As the workers' daemons last reported them. */
+  processes: Process[]
 }
 
 /**
- * A long-running process on a worker (an API, a dev server), apart from any
- * session. Comes from the daemon, which does not exist yet.
+ * A long-running process on a worker (an API, a dev server) in a session's
+ * folder. The daemon runs it; it keeps running after the agent's turn.
  */
 export interface Process {
   id: string
   workerId: string
-  checkoutId: string
+  sessionId: string
   name: string
   command: string
+  /** Relative to the session's folder; "." for the folder itself. */
+  directory: string
   status: "running" | "stopped" | "failed"
+  exitCode: number | null
+  /** The localhost ports it printed: they open through Foreman. */
+  ports: number[]
+  /** Its last lines. */
   output: string[]
-  /** Where it can be previewed, if it serves something. */
-  url?: string
 }
+
+export type ProcessAction = "stop" | "restart" | "remove"

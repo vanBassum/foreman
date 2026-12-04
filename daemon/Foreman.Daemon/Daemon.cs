@@ -14,6 +14,7 @@ public sealed class Daemon(
     CredentialStore credentials,
     SessionRunner runner,
     AppTunnel tunnel,
+    DevProcesses processes,
     ILogger<Daemon> logger) : BackgroundService
 {
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
@@ -56,7 +57,12 @@ public sealed class Daemon(
                 foreach (var (id, task) in _running)
                     if (task.IsCompleted) _running.TryRemove(id, out _);
 
-                var poll = await client.Poll(options.Capacity, _running.Keys.ToList(), ct);
+                var poll = await client.Poll(options.Capacity, _running.Keys.ToList(), processes.Report(), ct);
+                foreach (var command in poll.Commands ?? [])
+                {
+                    logger.LogInformation("Process {Process}: {Action}, as asked in Foreman", command.ProcessId, command.Action);
+                    processes.Apply(command);
+                }
                 if (name != poll.WorkerName)
                 {
                     logger.LogInformation("Working as {Worker} for {Api}, in {WorkDirectory}", poll.WorkerName, options.ApiUrl, options.WorkDirectory);

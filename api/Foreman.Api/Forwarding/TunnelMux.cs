@@ -111,6 +111,9 @@ public sealed class TunnelMux(WebSocket socket)
         }
     }
 
+    /// <summary>Drops the tunnel at once: <see cref="Run"/> ends, and with it every stream.</summary>
+    public void Close() => socket.Abort();
+
     /// <summary>Reads frames until the socket closes; then every open stream ends.</summary>
     public async Task Run(CancellationToken ct)
     {

@@ -40,7 +40,12 @@ public sealed record WorkerJobDto(
     string? AgentSessionId,
     IReadOnlyList<JobMessageDto> Messages);
 
-public sealed record PollResultDto(Guid WorkerId, string WorkerName, IReadOnlyList<WorkerJobDto> Jobs);
+/// <summary><see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.</summary>
+public sealed record PollResultDto(
+    Guid WorkerId,
+    string WorkerName,
+    IReadOnlyList<WorkerJobDto> Jobs,
+    IReadOnlyList<ProcessCommandDto>? Commands = null);
 
 /// <summary>
 /// Pairing daemons with their owner, and the daemon's side of a session: taking

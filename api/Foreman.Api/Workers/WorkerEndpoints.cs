@@ -13,7 +13,9 @@ public sealed record PairingTokenInput(string? DeviceCode);
 
 public sealed record PairingAllowInput(string? Name);
 
-public sealed record PollInput(int Capacity, Guid[]? Running);
+public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null);
+
+public sealed record ProcessActionInput(string? Action);
 
 public sealed record CheckoutInput(string? Path, string? Branch);
 
@@ -44,6 +46,7 @@ public static class WorkerEndpoints
         services.AddAuthorizationBuilder()
             .AddPolicy(WorkerTokenHandler.Policy, p => p.AddAuthenticationSchemes(WorkerTokenHandler.SchemeName).RequireAuthenticatedUser());
         services.AddScoped<WorkerService>();
+        services.AddSingleton<WorkerProcesses>();
         return services;
     }
 
@@ -126,12 +129,24 @@ public static class WorkerEndpoints
             })
             .WithName("Worker_Delete");
 
+        // Stop, restart or remove a process on the worker; the daemon does it at its next poll.
+        ui.MapPost("/{id:guid}/processes/{processId:guid}", async (Guid id, Guid processId, ProcessActionInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+            {
+                await ws.AskProcess(Acting.From(http.User), id, processId, input.Action, ct);
+                return Results.Accepted();
+            })
+            .WithName("Worker_ProcessAction");
+
         /* ---------------------- the daemon, with its token --------------------- */
 
         var daemon = app.MapGroup(DaemonPath).WithTags("Worker").RequireAuthorization(WorkerTokenHandler.Policy).AddEndpointFilter(Refusals);
 
-        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
-                Results.Ok(await workers.Poll(WorkerTokenHandler.GetWorkerId(http.User), input.Capacity, input.Running ?? [], ct)))
+        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, WorkerProcesses processes, CancellationToken ct) =>
+            {
+                var workerId = WorkerTokenHandler.GetWorkerId(http.User);
+                var result = await workers.Poll(workerId, input.Capacity, input.Running ?? [], ct);
+                return Results.Ok(result with { Commands = processes.Reported(workerId, input.Processes) });
+            })
             .WithName("Worker_Poll")
             .Produces<PollResultDto>();
 

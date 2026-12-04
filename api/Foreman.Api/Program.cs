@@ -48,7 +48,9 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler();
     app.UseHsts();
 }
-app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+// A ping every 15 seconds; no pong within 15 more and the socket is dropped:
+// a worker whose network went away loses its tunnel, and connects again.
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15), KeepAliveTimeout = TimeSpan.FromSeconds(15) });
 // Apps on workers have hosts of their own; their requests end here (see Forwarding).
 app.UseMiddleware<ForwardingMiddleware>();
 app.UseMiddleware<SecurityHeadersMiddleware>();

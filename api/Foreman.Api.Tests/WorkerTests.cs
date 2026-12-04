@@ -213,4 +213,50 @@ public sealed class WorkerTests : IDisposable
         Assert.Empty((await Poll(bobsWorker)).Jobs);
         Assert.Single((await Poll(annsWorker)).Jobs);
     }
+
+    [Fact]
+    public async Task The_daemons_processes_show_for_the_owner_who_can_stop_them()
+    {
+        var ann = await SignIn("ann@example.com");
+        var bob = await SignIn("bob@example.com");
+        var token = await Pair(ann);
+        var (_, session) = await StartSession(ann);
+        var processId = Guid.NewGuid();
+        object Report(string status) => new
+        {
+            capacity = 2,
+            running = Array.Empty<Guid>(),
+            processes = new[]
+            {
+                new
+                {
+                    id = processId, sessionId = session.Id, name = "ui", command = "npm run dev", directory = "ui",
+                    status, exitCode = (int?)null, ports = new[] { 5173, 5173, 0 },
+                    output = new[] { "VITE v7.1.0  ready in 300 ms", "  Local:   http://localhost:5173/" },
+                },
+            },
+        };
+
+        await Read<PollResultDto>(await Daemon("/api/worker/poll", token, Report("running")));
+        var process = Assert.Single((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Processes);
+        Assert.Equal((processId, session.Id, "ui", ProcessStatus.Running), (process.Id, process.SessionId, process.Name, process.Status));
+        Assert.Equal([5173], process.Ports);
+        Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", bob))).Processes);
+
+        var path = $"/api/workers/{process.WorkerId}/processes/{processId}";
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Post, path, bob, new { action = "stop" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Ui(HttpMethod.Post, path, ann, new { action = "format c:" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Post, $"/api/workers/{process.WorkerId}/processes/{Guid.NewGuid()}", ann, new { action = "stop" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, (await Ui(HttpMethod.Post, path, ann, new { action = "stop" })).StatusCode);
+
+        // The daemon gets it with its next poll, once.
+        var poll = await Read<PollResultDto>(await Daemon("/api/worker/poll", token, Report("running")));
+        Assert.Equal(new ProcessCommandDto(processId, "stop"), Assert.Single(poll.Commands!));
+        Assert.Empty((await Read<PollResultDto>(await Daemon("/api/worker/poll", token, Report("stopped")))).Commands!);
+        Assert.Equal(ProcessStatus.Stopped, (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Processes.Single().Status);
+
+        // A removed worker's processes go with it.
+        Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Delete, $"/api/workers/{process.WorkerId}", ann)).StatusCode);
+        Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Processes);
+    }
 }
