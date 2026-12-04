@@ -57,7 +57,11 @@ public sealed class WorkerSettings
     /// <summary>
     /// Fills in what the configuration lacks from what was remembered, asks
     /// for Foreman's address when nobody gave it and someone is there to
-    /// answer, and remembers what was given.
+    /// answer, and remembers what was given, but only where nothing was
+    /// remembered yet. An address or folder given later counts for that start
+    /// only: a test run with another address (a local Foreman, a scratch
+    /// folder) leaves the worker as it was set up. To change what is
+    /// remembered, delete the file; the worker then asks again.
     /// </summary>
     public static void Apply(ConfigurationManager config, string path)
     {
@@ -65,19 +69,20 @@ public sealed class WorkerSettings
         var changed = false;
 
         var apiUrl = NormalizeUrl(config["Foreman:ApiUrl"]);
+        var savedApiUrl = NormalizeUrl(saved.ApiUrl);
         if (apiUrl is null)
         {
-            apiUrl = NormalizeUrl(saved.ApiUrl) ?? (CanAsk ? AskApiUrl() : null);
+            apiUrl = savedApiUrl ?? (CanAsk ? AskApiUrl() : null);
             if (apiUrl is not null) config["Foreman:ApiUrl"] = apiUrl;
         }
-        if (apiUrl is not null && apiUrl != saved.ApiUrl) (saved.ApiUrl, changed) = (apiUrl, true);
+        if (apiUrl is not null && savedApiUrl is null) (saved.ApiUrl, changed) = (apiUrl, true);
 
         var workDirectory = config["Foreman:WorkDirectory"];
         if (string.IsNullOrWhiteSpace(workDirectory))
         {
             if (!string.IsNullOrWhiteSpace(saved.WorkDirectory)) config["Foreman:WorkDirectory"] = saved.WorkDirectory;
         }
-        else if (workDirectory != saved.WorkDirectory) (saved.WorkDirectory, changed) = (workDirectory, true);
+        else if (string.IsNullOrWhiteSpace(saved.WorkDirectory)) (saved.WorkDirectory, changed) = (workDirectory, true);
 
         if (!changed) return;
         try

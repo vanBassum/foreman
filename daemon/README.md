@@ -10,7 +10,7 @@ Foreman serves the worker itself: **Settings → Workers** has one file per plat
 .\foreman-worker.exe --Foreman:ApiUrl=https://foreman.example.nl
 ```
 
-A double-click works too: started without an address at a console, it asks for Foreman's address. It remembers the address and the work directory it was last given in `%APPDATA%\Foreman\worker.json` (`~/.config/Foreman/worker.json` on Linux and macOS), so the next start needs no arguments. The command line, environment variables and `appsettings.json` still win over that file.
+A double-click works too: started without an address at a console, it asks for Foreman's address. It remembers the first address and work directory it is given in `%APPDATA%\Foreman\worker.json` (`~/.config/Foreman/worker.json` on Linux and macOS), so the next start needs no arguments. The command line, environment variables and `appsettings.json` still win over that file, but only for that start: they do not replace what is remembered, so a test run against a local Foreman leaves the worker as it was set up. To change what is remembered, delete the file; the worker then asks again.
 
 The macOS build is not signed. If macOS refuses to start it, sign it ad hoc (`codesign -s - foreman-worker`) or run it from the source.
 

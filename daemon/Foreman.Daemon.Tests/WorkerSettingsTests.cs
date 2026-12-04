@@ -42,14 +42,27 @@ public sealed class WorkerSettingsTests : IDisposable
     }
 
     [Fact]
-    public void What_is_given_wins_over_what_was_remembered()
+    public void What_is_given_wins_for_that_start_but_does_not_replace_what_was_remembered()
     {
-        new WorkerSettings { ApiUrl = "https://old.example.nl" }.Save(_path);
+        new WorkerSettings { ApiUrl = "https://foreman.example.nl", WorkDirectory = "D:/work" }.Save(_path);
 
-        var config = Config(("Foreman:ApiUrl", "https://new.example.nl"));
+        var config = Config(("Foreman:ApiUrl", "http://localhost:5187"), ("Foreman:WorkDirectory", "C:/tmp/test-work"));
         WorkerSettings.Apply(config, _path);
-        Assert.Equal("https://new.example.nl", config["Foreman:ApiUrl"]);
-        Assert.Equal("https://new.example.nl", WorkerSettings.Load(_path).ApiUrl);
+        Assert.Equal("http://localhost:5187", config["Foreman:ApiUrl"]);
+        Assert.Equal("C:/tmp/test-work", config["Foreman:WorkDirectory"]);
+
+        var saved = WorkerSettings.Load(_path);
+        Assert.Equal("https://foreman.example.nl", saved.ApiUrl);
+        Assert.Equal("D:/work", saved.WorkDirectory);
+    }
+
+    [Fact]
+    public void A_missing_folder_is_remembered_beside_a_remembered_address()
+    {
+        new WorkerSettings { ApiUrl = "https://foreman.example.nl" }.Save(_path);
+
+        WorkerSettings.Apply(Config(("Foreman:WorkDirectory", "D:/work")), _path);
+        Assert.Equal("D:/work", WorkerSettings.Load(_path).WorkDirectory);
     }
 
     [Fact]
