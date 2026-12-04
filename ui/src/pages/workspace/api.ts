@@ -58,6 +58,31 @@ export const deleteProject = (id: string) =>
     method: "DELETE",
   })
 
+/** Shares the project with someone who signs in to Foreman; only its owner may. */
+export const addMember = (projectId: string, email: string) =>
+  apiFetch<Project>(`/api/projects/${encodeURIComponent(projectId)}/members`, {
+    method: "POST",
+    body: { email },
+  })
+
+/** The owner takes someone out, or a member leaves (their own id). */
+export const removeMember = (projectId: string, userId: string) =>
+  apiFetch<void>(
+    `/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+    { method: "DELETE" }
+  )
+
+/** Lends one of the user's workers to the project, or takes it back. */
+export const lendWorker = (
+  projectId: string,
+  workerId: string,
+  lend: boolean
+) =>
+  apiFetch<Project>(
+    `/api/projects/${encodeURIComponent(projectId)}/workers/${encodeURIComponent(workerId)}`,
+    { method: lend ? "PUT" : "DELETE" }
+  )
+
 export interface RepositoryInput {
   /** Empty: the API takes the last part of the URL. */
   name: string

@@ -1,5 +1,5 @@
 import type { MouseEvent } from "react"
-import { Bot, ChevronRight, FolderGit2, Plus } from "lucide-react"
+import { Bot, ChevronRight, FolderGit2, Plus, Users } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Link, useLocation, useNavigate } from "react-router-dom"
 
@@ -163,7 +163,11 @@ export function ProjectTree() {
                   <SidebarMenuItem>
                     <CollapsibleTrigger asChild>
                       <SidebarMenuButton tooltip={project.name}>
-                        <FolderGit2 />
+                        {project.members.length > 0 || !project.mine ? (
+                          <Users />
+                        ) : (
+                          <FolderGit2 />
+                        )}
                         <span className="truncate font-medium">
                           {project.name}
                         </span>

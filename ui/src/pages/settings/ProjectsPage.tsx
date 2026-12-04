@@ -24,19 +24,24 @@ import {
   FieldLabel,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Switch } from "@/components/ui/switch"
 import type { TranslationKey } from "@/i18n"
 import { ApiError } from "@/lib/api"
 import {
+  addMember,
   addRepository,
   createProject,
   deleteProject,
   deleteRepository,
+  lendWorker,
+  removeMember,
   renameProject,
   updateRepository,
   useWorkspaceQuery,
   WORKSPACE_KEY,
 } from "@/pages/workspace/api"
-import type { Project, Repository } from "@/pages/workspace/model"
+import type { Project, Repository, Worker } from "@/pages/workspace/model"
+import { useAuth } from "@/providers/AuthProvider"
 
 /** What is open: a dialog to create or rename a project, or to add or edit a repository. */
 type Editing =
@@ -45,6 +50,7 @@ type Editing =
 
 type Deleting =
   | { kind: "project"; project: Project }
+  | { kind: "leave"; project: Project }
   | { kind: "repository"; repository: Repository }
 
 /** The API's refusals a form shows at its field, by their code. */
@@ -53,16 +59,22 @@ const FORM_ERRORS: Partial<Record<string, TranslationKey>> = {
   repository_name_in_use: "projects.repositoryNameInUse",
   repository_name_invalid: "projects.repositoryNameInvalid",
   url_invalid: "projects.urlInvalid",
+  user_not_found: "projects.userNotFound",
+  already_member: "projects.alreadyMember",
+  email_invalid: "projects.emailInvalid",
 }
 
 /**
- * The user's own projects, each with its git repositories: nobody else sees
- * them. A session works in all repositories of its project at once.
+ * The user's projects and those shared with them, each with its git
+ * repositories, its people and the user's workers lent to it. A session works
+ * in all repositories of its project at once.
  */
 export default function ProjectsPage() {
   const { t } = useTranslation()
+  const { user } = useAuth()
   const queryClient = useQueryClient()
   const workspace = useWorkspaceQuery()
+  const ownWorkers = workspace.data?.workers.filter((w) => w.mine) ?? []
   const [editing, setEditing] = useState<Editing | null>(null)
   const [deleting, setDeleting] = useState<Deleting | null>(null)
 
@@ -70,7 +82,9 @@ export default function ProjectsPage() {
     mutationFn: (target: Deleting) =>
       target.kind === "project"
         ? deleteProject(target.project.id)
-        : deleteRepository(target.repository.id),
+        : target.kind === "leave"
+          ? removeMember(target.project.id, user?.id ?? "")
+          : deleteRepository(target.repository.id),
     onSettled: () => queryClient.invalidateQueries({ queryKey: WORKSPACE_KEY }),
     onError: () => toast.error(t("common.error")),
   })
@@ -138,9 +152,15 @@ export default function ProjectsPage() {
               <Section
                 key={project.id}
                 title={project.name}
-                description={t("projects.repositoryCount", {
-                  count: project.repositories.length,
-                })}
+                description={[
+                  t("projects.repositoryCount", {
+                    count: project.repositories.length,
+                  }),
+                  !project.mine &&
+                    t("projects.sharedBy", { name: project.owner.name }),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
                 actions={
                   <div className="flex gap-2">
                     <Button
@@ -155,21 +175,38 @@ export default function ProjectsPage() {
                     >
                       {t("projects.addRepository")}
                     </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setEditing({ kind: "project", project })}
-                    >
-                      {t("projects.rename")}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={remove.isPending}
-                      onClick={() => setDeleting({ kind: "project", project })}
-                    >
-                      {t("projects.delete")}
-                    </Button>
+                    {project.mine ? (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            setEditing({ kind: "project", project })
+                          }
+                        >
+                          {t("projects.rename")}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={remove.isPending}
+                          onClick={() =>
+                            setDeleting({ kind: "project", project })
+                          }
+                        >
+                          {t("projects.delete")}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={remove.isPending}
+                        onClick={() => setDeleting({ kind: "leave", project })}
+                      >
+                        {t("projects.leave")}
+                      </Button>
+                    )}
                   </div>
                 }
               >
@@ -185,6 +222,7 @@ export default function ProjectsPage() {
                     rowKey={(r) => r.id}
                   />
                 )}
+                <Sharing project={project} workers={ownWorkers} />
               </Section>
             ))
           }
@@ -216,17 +254,28 @@ export default function ProjectsPage() {
           title={t(
             deleting.kind === "project"
               ? "projects.delete"
-              : "projects.removeRepository"
+              : deleting.kind === "leave"
+                ? "projects.leave"
+                : "projects.removeRepository"
           )}
           description={
-            deleting.kind === "project"
-              ? t("projects.deleteConfirm", { name: deleting.project.name })
-              : t("projects.removeRepositoryConfirm", {
+            deleting.kind === "repository"
+              ? t("projects.removeRepositoryConfirm", {
                   name: deleting.repository.name,
                 })
+              : t(
+                  deleting.kind === "project"
+                    ? "projects.deleteConfirm"
+                    : "projects.leaveConfirm",
+                  { name: deleting.project.name }
+                )
           }
           confirmLabel={t(
-            deleting.kind === "project" ? "projects.delete" : "projects.remove"
+            deleting.kind === "project"
+              ? "projects.delete"
+              : deleting.kind === "leave"
+                ? "projects.leave"
+                : "projects.remove"
           )}
           onCancel={() => setDeleting(null)}
           onConfirm={async () => {
@@ -236,6 +285,150 @@ export default function ProjectsPage() {
         />
       )}
     </>
+  )
+}
+
+/**
+ * Who is in the project, and which of the user's workers it may use. The
+ * owner shares it and takes people out; anyone lends their own workers.
+ */
+function Sharing({
+  project,
+  workers,
+}: {
+  project: Project
+  workers: Worker[]
+}) {
+  const { t } = useTranslation()
+  const { user } = useAuth()
+  const queryClient = useQueryClient()
+  const [email, setEmail] = useState("")
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: WORKSPACE_KEY })
+  const { mutation: share, fieldError } = useSave(
+    () => addMember(project.id, email.trim()),
+    () => setEmail("")
+  )
+  const takeOut = useMutation({
+    mutationFn: (userId: string) => removeMember(project.id, userId),
+    onSettled: refresh,
+    onError: () => toast.error(t("common.error")),
+  })
+  const lend = useMutation({
+    mutationFn: ({ workerId, on }: { workerId: string; on: boolean }) =>
+      lendWorker(project.id, workerId, on),
+    onSettled: refresh,
+    onError: () => toast.error(t("common.error")),
+  })
+  const people = [project.owner, ...project.members]
+  const shared = project.members.length > 0 || !project.mine
+
+  return (
+    <div className="mt-4 grid gap-6 md:grid-cols-2">
+      <div className="flex flex-col gap-2">
+        <h4 className="text-sm font-medium">{t("projects.people")}</h4>
+        <ul className="flex flex-col divide-y rounded-lg border">
+          {people.map((m) => (
+            <li
+              key={m.id}
+              className="flex items-center gap-3 px-3 py-2 text-sm"
+            >
+              <span className="min-w-0 flex-1 truncate">
+                {m.name}
+                {m.id === user?.id && (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    ({t("projects.you")})
+                  </span>
+                )}
+                <span className="block truncate text-xs text-muted-foreground">
+                  {m.email}
+                </span>
+              </span>
+              {m.id === project.owner.id ? (
+                <span className="text-xs text-muted-foreground">
+                  {t("projects.owner")}
+                </span>
+              ) : (
+                project.mine && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={takeOut.isPending}
+                    onClick={() => takeOut.mutate(m.id)}
+                  >
+                    {t("projects.remove")}
+                  </Button>
+                )
+              )}
+            </li>
+          ))}
+        </ul>
+        {project.mine && (
+          <form
+            className="flex flex-col gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (email.trim()) share.mutate()
+            }}
+          >
+            <Field data-invalid={fieldError ? true : undefined}>
+              <div className="flex gap-2">
+                <Input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={t("projects.shareEmail")}
+                  aria-label={t("projects.shareEmail")}
+                  aria-invalid={fieldError ? true : undefined}
+                />
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={!email.trim() || share.isPending}
+                >
+                  {t("projects.share")}
+                </Button>
+              </div>
+              {fieldError ? (
+                <FieldError>{t(fieldError)}</FieldError>
+              ) : (
+                <FieldDescription>{t("projects.shareHint")}</FieldDescription>
+              )}
+            </Field>
+          </form>
+        )}
+      </div>
+
+      {shared && workers.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h4 className="text-sm font-medium">{t("projects.lentWorkers")}</h4>
+          <ul className="flex flex-col divide-y rounded-lg border">
+            {workers.map((w) => (
+              <li
+                key={w.id}
+                className="flex items-center justify-between gap-3 px-3 py-2 text-sm"
+              >
+                <span className="truncate">{w.name}</span>
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  {t("projects.lend")}
+                  <Switch
+                    checked={project.lentWorkers.includes(w.id)}
+                    disabled={lend.isPending}
+                    onCheckedChange={(on) =>
+                      lend.mutate({ workerId: w.id, on })
+                    }
+                  />
+                </label>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-muted-foreground">
+            {t("projects.lentHint")}
+          </p>
+        </div>
+      )}
+    </div>
   )
 }
 

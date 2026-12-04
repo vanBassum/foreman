@@ -59,6 +59,9 @@ function NewSessionForm({ initialProjectId }: { initialProjectId: string }) {
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(false)
 
+  // The user's own workers, and those lent to the chosen project.
+  const lent = projects.find((p) => p.id === projectId)?.lentWorkers ?? []
+  const usable = workers.filter((w) => w.mine || lent.includes(w.id))
   const ready = projectId && message.trim() && !busy
 
   return (
@@ -91,7 +94,13 @@ function NewSessionForm({ initialProjectId }: { initialProjectId: string }) {
         <FieldGroup>
           <Field>
             <FieldLabel>{t("newSession.project")}</FieldLabel>
-            <Select value={projectId} onValueChange={setProjectId}>
+            <Select
+              value={projectId}
+              onValueChange={(id) => {
+                setProjectId(id)
+                setWorkerId(ANY)
+              }}
+            >
               <SelectTrigger className="w-full">
                 <SelectValue placeholder={t("newSession.choose")} />
               </SelectTrigger>
@@ -105,7 +114,7 @@ function NewSessionForm({ initialProjectId }: { initialProjectId: string }) {
             </Select>
           </Field>
 
-          {workers.length === 0 ? (
+          {usable.length === 0 ? (
             <FieldDescription>{t("newSession.noWorkers")}</FieldDescription>
           ) : (
             <Field>
@@ -118,13 +127,16 @@ function NewSessionForm({ initialProjectId }: { initialProjectId: string }) {
                   <SelectItem value={ANY}>
                     {t("newSession.anyWorker")}
                   </SelectItem>
-                  {workers.map((w) => (
-                    <SelectItem key={w.id} value={w.id}>
-                      {w.online
-                        ? w.name
-                        : t("newSession.offline", { name: w.name })}
-                    </SelectItem>
-                  ))}
+                  {usable.map((w) => {
+                    const name = w.mine
+                      ? w.name
+                      : t("newSession.lent", { name: w.name, owner: w.owner })
+                    return (
+                      <SelectItem key={w.id} value={w.id}>
+                        {w.online ? name : t("newSession.offline", { name })}
+                      </SelectItem>
+                    )
+                  })}
                 </SelectContent>
               </Select>
             </Field>

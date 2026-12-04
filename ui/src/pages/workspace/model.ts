@@ -10,10 +10,24 @@ export interface Repository {
   url: string
 }
 
+/** Someone in a project: its owner or a member. */
+export interface Member {
+  id: string
+  name: string
+  email: string
+}
+
 export interface Project {
   id: string
   name: string
   repositories: Repository[]
+  owner: Member
+  /** Who the owner shared it with: they work in it, but do not manage it. */
+  members: Member[]
+  /** Whether the user owns it: only the owner renames, deletes or shares it. */
+  mine: boolean
+  /** Workers lent to it: anyone in it can run sessions on them. */
+  lentWorkers: string[]
 }
 
 /** A machine that does the work (the daemon). */
@@ -21,6 +35,9 @@ export interface Worker {
   id: string
   name: string
   online: boolean
+  /** The user's own; otherwise someone's in a shared project, named by `owner`. */
+  mine: boolean
+  owner?: string
 }
 
 /** A session's working folder on a worker: every repository of the project, on the session's own branch. */

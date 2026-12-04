@@ -161,7 +161,12 @@ export function SessionApps({
   return (
     <div className="h-full overflow-y-auto">
       {worker ? (
-        <Apps workerId={worker.id} sessionId={session.id} messages={messages} />
+        <Apps
+          workerId={worker.id}
+          mine={worker.mine}
+          sessionId={session.id}
+          messages={messages}
+        />
       ) : (
         <p className="p-4 text-sm text-muted-foreground">
           {t("details.noWorker")}
@@ -206,10 +211,13 @@ function AppLink({
  */
 function Apps({
   workerId,
+  mine,
   sessionId,
   messages,
 }: {
   workerId: string
+  /** On someone else's worker only the session's processes open, not any port. */
+  mine: boolean
   sessionId: string
   messages: Message[]
 }) {
@@ -221,7 +229,9 @@ function Apps({
   const served = new Set(
     own.filter((p) => p.status === "running").flatMap((p) => p.ports)
   )
-  const mentioned = mentionedPorts(messages).filter((p) => !served.has(p))
+  const mentioned = mine
+    ? mentionedPorts(messages).filter((p) => !served.has(p))
+    : []
   const valid =
     /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535
 
@@ -273,7 +283,7 @@ function Apps({
       {own.length === 0 && mentioned.length === 0 && (
         <p className="text-xs text-muted-foreground">{t("details.appsHint")}</p>
       )}
-      {asking ? (
+      {!mine ? null : asking ? (
         <form
           className="flex gap-1.5"
           onSubmit={(e) => {

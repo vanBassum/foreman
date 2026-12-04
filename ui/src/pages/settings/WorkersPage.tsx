@@ -74,7 +74,11 @@ export default function WorkersPage() {
       />
       <PageBody>
         <QueryView
-          query={{ data: workspace.data?.workers, isError: workspace.isError }}
+          query={{
+            // Others' workers, seen through a shared project, are theirs to manage.
+            data: workspace.data?.workers.filter((w) => w.mine),
+            isError: workspace.isError,
+          }}
           empty={t("workers.empty")}
         >
           {(workers) => (
