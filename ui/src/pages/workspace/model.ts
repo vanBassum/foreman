@@ -38,6 +38,12 @@ export interface Worker {
   /** The user's own; otherwise someone's in a shared project, named by `owner`. */
   mine: boolean
   owner?: string
+  /** How many sessions may run on it at once, as its owner set it; null: the worker's own setting (`workerCapacity`). */
+  maxSessions: number | null
+  /** What the worker's own setting asks for; null until it has polled. */
+  workerCapacity: number | null
+  /** Sessions running (or waiting) on it now. */
+  activeSessions: number
 }
 
 /** A session's working folder on a worker: every repository of the project, on the session's own branch. */
@@ -96,6 +102,42 @@ export interface Session {
   contextTokens: number | null
   /** How many tokens the agent's model holds. */
   contextWindow: number | null
+  /** The goal of the project it works towards; null for none. */
+  goalId: string | null
+}
+
+/** Set by people (or their AI), never derived from the sessions. */
+export type GoalStatus = "open" | "inProgress" | "done" | "cancelled"
+
+export const GOAL_STATUSES: GoalStatus[] = [
+  "open",
+  "inProgress",
+  "done",
+  "cancelled",
+]
+
+/** How many sessions work towards a goal, by their status. */
+export interface GoalSessions {
+  total: number
+  queued: number
+  running: number
+  waiting: number
+  idle: number
+  failed: number
+}
+
+/** Something a project means to reach; sessions may work towards it. */
+export interface Goal {
+  id: string
+  projectId: string
+  title: string
+  /** Markdown; empty when the title says it all. */
+  description: string
+  status: GoalStatus
+  createdBy: Actor
+  createdAt: string
+  updatedAt: string
+  sessions: GoalSessions
 }
 
 export interface Workspace {
@@ -106,6 +148,8 @@ export interface Workspace {
   sessions: Session[]
   /** As the workers' daemons last reported them. */
   processes: Process[]
+  /** Those still to reach first, then done and cancelled. */
+  goals: Goal[]
 }
 
 /**

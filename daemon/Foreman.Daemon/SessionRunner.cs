@@ -6,7 +6,7 @@ namespace Foreman.Daemon;
 /// One turn of a session: make sure its folder is there, hand the new messages
 /// to Claude Code, pass on what it says and does, and report the turn over.
 /// </summary>
-public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, AgentToolServer tools, ILogger<SessionRunner> logger)
+public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, AgentToolServer tools, UsageMonitor usage, ILogger<SessionRunner> logger)
 {
     private const int ErrorTailLength = 2000;
 
@@ -73,9 +73,14 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         var errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
         var transcript = new AgentTranscript(folder);
         while (await process.StandardOutput.ReadLineAsync(CancellationToken.None) is { } line)
+        {
             foreach (var message in transcript.Read(line))
                 await Post(job.SessionId, message, transcript.ContextTokens, ct);
+            // The worker's owner's subscription, not the session's: it goes to the owner alone, with the poll.
+            usage.Observe(transcript.TakeUsage());
+        }
         await process.WaitForExitAsync(CancellationToken.None);
+        usage.TurnEnded();
         ct.ThrowIfCancellationRequested();
         if (transcript.Flush() is { } last) await Post(job.SessionId, last, transcript.ContextTokens, ct);
 

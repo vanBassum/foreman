@@ -17,7 +17,8 @@ import { MainSidebar } from "./MainSidebar"
 
 /**
  * On a phone the menu is a drawer: this bar opens it, and it closes again
- * once you have gone somewhere.
+ * once you have gone somewhere. The workspace has a bar of its own, with
+ * the session in it.
  */
 function MobileBar() {
   const { t } = useTranslation()
@@ -26,6 +27,7 @@ function MobileBar() {
 
   useEffect(() => setOpenMobile(false), [pathname, search, setOpenMobile])
 
+  if (pathname === "/") return null
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b px-2 md:hidden">
       <SidebarTrigger aria-label={t("rail.menu")} className="size-9" />
@@ -45,7 +47,8 @@ function MobileBar() {
 export function AppShell() {
   return (
     <WorkspaceProvider>
-      <SidebarProvider className="h-svh overflow-hidden">
+      {/* The dynamic viewport: the height a phone shows now, with or without its browser's bars and keyboard. */}
+      <SidebarProvider className="h-dvh overflow-hidden">
         <MainSidebar />
         <SidebarInset className="min-h-0 overflow-hidden">
           <MobileBar />

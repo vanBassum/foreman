@@ -271,6 +271,77 @@ public sealed class WorkerTests : IDisposable
         Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Processes);
     }
 
+    /* -------------------------------- limits ------------------------------ */
+
+    private Task<HttpResponseMessage> SetLimit(string cookie, Guid workerId, int? maxSessions) =>
+        Ui(HttpMethod.Put, $"/api/workers/{workerId}/max-sessions", cookie, new { maxSessions });
+
+    private async Task<WorkerDto> Worker(string cookie, Guid id) =>
+        (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", cookie))).Workers.Single(w => w.Id == id);
+
+    private Task<HttpResponseMessage> Finish(string token, WorkerJobDto job) =>
+        Daemon($"/api/worker/sessions/{job.SessionId}/finish", token, new { handledThrough = job.Messages[^1].Id, failed = false });
+
+    [Fact]
+    public async Task The_owners_limit_keeps_sessions_beyond_it_queued_and_holds_from_the_next_poll()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var (project, _) = await StartSession(ann);
+        for (var i = 0; i < 4; i++)
+            await Read<SessionDto>(await Ui(HttpMethod.Post, "/api/sessions", ann, new { projectId = project.Id, message = $"Task {i}." }));
+        var workerId = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Workers.Single().Id;
+
+        // No limit set: the worker's own capacity holds (2, as the daemon asks).
+        var first = (await Poll(token)).Jobs;
+        Assert.Equal(2, first.Count);
+        var worker = await Worker(ann, workerId);
+        Assert.Equal(((int?)null, (int?)2, 2), (worker.MaxSessions, worker.WorkerCapacity, worker.ActiveSessions));
+
+        // Lowered to 1: both running go on, nothing new starts, also when one finishes.
+        Assert.Equal(1, (await Read<WorkerDto>(await SetLimit(ann, workerId, 1))).MaxSessions);
+        Assert.Empty((await Poll(token, [.. first.Select(j => j.SessionId)])).Jobs);
+        var sessions = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Sessions;
+        Assert.Equal(2, sessions.Count(s => s.Status == AgentSessionStatus.Running));
+        Assert.Equal(3, sessions.Count(s => s.Status == AgentSessionStatus.Queued));
+        Assert.Equal(HttpStatusCode.NoContent, (await Finish(token, first[0])).StatusCode);
+        Assert.Empty((await Poll(token, first[1].SessionId)).Jobs);
+        Assert.Equal(HttpStatusCode.NoContent, (await Finish(token, first[1])).StatusCode);
+        var one = Assert.Single((await Poll(token)).Jobs);
+
+        // Raised to 3, more than the daemon asks for: two more at once.
+        await Read<WorkerDto>(await SetLimit(ann, workerId, 3));
+        Assert.Equal(2, (await Poll(token, one.SessionId)).Jobs.Count);
+        worker = await Worker(ann, workerId);
+        Assert.Equal(((int?)3, 3), (worker.MaxSessions, worker.ActiveSessions));
+
+        // Back to the worker's own setting.
+        Assert.Null((await Read<WorkerDto>(await SetLimit(ann, workerId, null))).MaxSessions);
+    }
+
+    [Fact]
+    public async Task Only_a_workers_owner_sets_its_limit()
+    {
+        var ann = await SignIn("ann@example.com");
+        var bob = await SignIn("bob@example.com");
+        var carol = await SignIn("carol@example.com");
+        await Pair(ann);
+        var workerId = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Workers.Single().Id;
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", ann, new { name = "Game" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "bob@example.com" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Put, $"/api/projects/{project.Id}/workers/{workerId}", ann));
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await SetLimit(ann, workerId, 0)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SetLimit(ann, workerId, WorkerService.MaxCapacity + 1)).StatusCode);
+        await Read<WorkerDto>(await SetLimit(ann, workerId, 4));
+
+        // Bob sees the lent worker and its limit, but it is Ann's to set; Carol does not see it.
+        Assert.Equal(4, (await Worker(bob, workerId)).MaxSessions);
+        Assert.Equal(HttpStatusCode.Forbidden, (await SetLimit(bob, workerId, 8)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await SetLimit(carol, workerId, 8)).StatusCode);
+        Assert.Equal(4, (await Worker(ann, workerId)).MaxSessions);
+    }
+
     /* ------------------------------- sharing ------------------------------ */
 
     [Fact]
@@ -401,5 +472,90 @@ public sealed class WorkerTests : IDisposable
         // Bob may stop it, as Ann may.
         Assert.Equal(HttpStatusCode.Accepted,
             (await Ui(HttpMethod.Post, $"/api/workers/{process.WorkerId}/processes/{process.Id}", bob, new { action = "stop" })).StatusCode);
+    }
+
+    /* ------------------------- subscription usage -------------------------- */
+
+    private static object Usage(DateTimeOffset at, double session = 28) => new
+    {
+        windows = new object[]
+        {
+            new { kind = "session", percent = session, resetsAt = at.AddHours(4), severity = "normal", observedAt = at },
+            new { kind = "weekly_scoped", model = "Fable", percent = 18, resetsAt = at.AddDays(3), observedAt = at },
+        },
+        checkedAt = at,
+        extraUsage = false,
+    };
+
+    [Fact]
+    public async Task Usage_goes_to_the_workers_owner_and_nobody_else()
+    {
+        var ann = await SignIn();
+        var bob = await SignIn("bob@example.com");
+        var annsToken = await Pair(ann, "anns-box");
+        await Pair(bob, "bobs-box");
+        var now = _factory.Clock.GetUtcNow();
+
+        // Before a report: the worker, without usage.
+        var none = Assert.Single(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann)));
+        Assert.Null(none.Usage);
+
+        await Read<PollResultDto>(await Daemon("/api/worker/poll", annsToken, new { capacity = 2, usage = Usage(now) }));
+        var mine = Assert.Single(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann)));
+        Assert.Equal("anns-box", mine.WorkerName);
+        Assert.Equal(["session", "weekly_scoped"], mine.Usage!.Windows.Select(w => w.Kind));
+        Assert.Equal((28.0, "normal"), (mine.Usage.Windows[0].Percent, mine.Usage.Windows[0].Severity));
+        Assert.Equal("Fable", mine.Usage.Windows[1].Model);
+        Assert.False(mine.Usage.ExtraUsage);
+
+        // A poll without usage (an older daemon) leaves it as it was.
+        await Poll(annsToken);
+        Assert.NotNull(Assert.Single(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann))).Usage);
+
+        // Lent to a project Bob is in: Bob runs sessions on it, but its usage is Ann's account.
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", ann, new { name = "Game" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "bob@example.com" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Put, $"/api/projects/{project.Id}/workers/{mine.WorkerId}", ann));
+        var bobs = await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", bob));
+        Assert.Equal("bobs-box", Assert.Single(bobs).WorkerName);
+        Assert.Null(bobs[0].Usage);
+        var workspace = await (await Ui(HttpMethod.Get, "/api/workspace", bob)).Content.ReadAsStringAsync();
+        Assert.Contains("anns-box", workspace);
+        Assert.DoesNotContain("Fable", workspace);
+        Assert.DoesNotContain("percent", workspace, StringComparison.OrdinalIgnoreCase);
+
+        // Removed: gone with it.
+        Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Delete, $"/api/workers/{mine.WorkerId}", ann)).StatusCode);
+        Assert.Empty(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann)));
+    }
+
+    [Fact]
+    public async Task A_daemons_usage_report_is_kept_within_bounds()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var now = _factory.Clock.GetUtcNow();
+        await Read<PollResultDto>(await Daemon("/api/worker/poll", token, new
+        {
+            capacity = 2,
+            usage = new
+            {
+                windows = new object[]
+                {
+                    new { kind = "session", percent = 140, observedAt = now.AddDays(1), severity = "<b>bad</b>" },
+                    new { kind = "Not A Kind!", percent = 10, observedAt = now },
+                    new { kind = "weekly_all", percent = -5, observedAt = now },
+                },
+                checkedAt = now.AddYears(1),
+                problem = "no such <problem>",
+            },
+        }));
+        var usage = Assert.Single(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann))).Usage!;
+        Assert.Equal(["session", "weekly_all"], usage.Windows.Select(w => w.Kind));
+        Assert.Equal([100.0, 0.0], usage.Windows.Select(w => w.Percent));
+        Assert.Null(usage.Windows[0].Severity);
+        Assert.Equal(now, usage.Windows[0].ObservedAt);
+        Assert.Equal(now, usage.CheckedAt);
+        Assert.Null(usage.Problem);
     }
 }

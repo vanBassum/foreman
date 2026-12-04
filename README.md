@@ -64,8 +64,9 @@ The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI do on the user's beh
 
 - projects: `list_projects`, `get_project`, `create_project`, `rename_project`, `delete_project`
 - repositories: `add_repository`, `update_repository`, `remove_repository`
-- workers: `list_workers`, `get_worker`, `rename_worker`, `remove_worker`
-- sessions: `list_sessions`, `get_session`, `start_session` (optionally on one worker), `send_message` (also resumes an idle or failed session), `answer_session`
+- workers: `list_workers`, `get_worker`, `rename_worker`, `remove_worker`, `get_worker_limit`, `set_worker_limit` (how many sessions run on it at once)
+- goals: `list_goals` (by project, status or text), `get_goal` (with its sessions), `create_goal`, `update_goal`, `delete_goal`, `link_session_to_goal`, `unlink_session_from_goal`
+- sessions: `list_sessions`, `get_session`, `start_session` (optionally on one worker, towards one goal), `send_message` (also resumes an idle or failed session), `answer_session`
 - processes: `list_processes` (with a link per port to open the app in the user's browser), `app_link` (a 15-minute link the AI can fetch or browse itself, to test an app), `process_output`, `stop_process`, `restart_process`, `remove_process`
 - `who_am_i`
 
@@ -78,7 +79,18 @@ Projects, their git repositories, workers, checkouts and coding-agent sessions l
 - **Projects** are made under **Settings → Projects**. A project has any number of git repositories (the UI and the API apart, for example); a session works in all of them at once, each in its own subfolder.
 - **Workers** are machines running the daemon. They are not made by hand: the daemon pairs with your account (**Settings → Workers**, and the `/pair` page it links to). Each has its own token, revoked by removing the worker.
 - **Sessions** start *queued*. A worker of yours takes one up (or the one you chose), makes its working folder (a git worktree per repository, on branch `foreman/<session>`), runs Claude Code and writes back what it says and does. A message written while the agent works waits for the end of its turn; one written to an idle session queues it again on the same worker.
+- **Goals** are what a project means to reach: a title, a description and a status (open, in progress, done, cancelled) that people (or their AI) set; nothing sets it for them. A session can work towards one goal of its project, a goal has any number of sessions, and a session without a goal is fine. Clicking a project in the menu opens its overview: the goals, each with its sessions and how many of them are queued, running, waiting, idle or failed. Everyone in the project sees and changes its goals, as with its sessions. Deleting a goal leaves its sessions, without a goal. No tasks, order or planning on purpose.
+- **How many sessions run at once** on a worker is its owner's to set (**Settings → Workers**, or `set_worker_limit`), 1 to 8. Without it, the worker's own `Capacity` holds (2 unless configured). The limit counts from the worker's next poll: a lower one lets running sessions finish and keeps the rest queued, a higher one lets more in. Foreman holds it when it hands out work: a poll locks its worker's row until it has counted what runs and taken what fits, so two polls at once never fill the same place. A waiting session holds its place.
 - The UI polls `GET /api/workspace` every 5 seconds and an open session's messages every 3 seconds.
+
+## Claude usage
+
+The menu's foot shows how much of your Claude subscription's limits is used, as each of your workers reads it from its own Claude Code: the session (five hours), the week of all models, and a model's own week where the plan has one, each with its percentage, its reset and when it was read. A popover has the details; with several workers you pick one, since each may be signed in with another account: percentages are never added up.
+
+- **Only what Claude Code says.** The daemon asks Claude Code's `/usage` (a local command: no model call, nothing paid) and takes the `rate_limit_event` that comes along with a turn (see `daemon/README.md`). Nothing is estimated from tokens, and no credentials leave the worker.
+- **Private to the worker's owner.** `GET /api/workers/usage` gives the user's own workers only. A worker lent to a project runs on its owner's account: its usage is in neither the workspace nor MCP, and project members never see it.
+- **Shown as it is.** A reading over 30 minutes old is marked stale; a window that started over since it was read shows no percentage until it is read again; a worker that reports nothing, or whose Claude Code gives no limits (an API key, an old version), says so.
+- Kept in memory only: the daemon sends its last reading with every poll.
 
 ## Apps on workers
 

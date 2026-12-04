@@ -9,9 +9,20 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
+import { useQueryClient } from "@tanstack/react-query"
+import { toast } from "sonner"
+
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 
+import { setSessionGoal, WORKSPACE_KEY } from "./api"
 import { appUrl, mentionedPorts } from "./apps"
 import { ProcessDot } from "./ProcessBits"
 
@@ -60,6 +71,50 @@ function useSessionWorker(session: Session) {
     (w) => w.id === (checkout?.workerId ?? session.workerId)
   )
   return { checkout, worker }
+}
+
+/** No goal: the session works on its own. */
+const NO_GOAL = "none"
+
+/** Which goal of its project the session works towards; changed in place. */
+function SessionGoal({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const { goals } = useWorkspace()
+  const queryClient = useQueryClient()
+  const own = goals.filter((g) => g.projectId === session.projectId)
+  if (own.length === 0)
+    return <span className="text-muted-foreground">{t("details.noGoals")}</span>
+  return (
+    <Select
+      value={session.goalId ?? NO_GOAL}
+      onValueChange={(v) =>
+        setSessionGoal(session.id, v === NO_GOAL ? null : v).then(
+          () =>
+            queryClient.invalidateQueries({
+              queryKey: WORKSPACE_KEY,
+              exact: true,
+            }),
+          () => toast.error(t("common.error"))
+        )
+      }
+    >
+      <SelectTrigger
+        size="sm"
+        className="max-w-48"
+        aria-label={t("details.goal")}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={NO_GOAL}>{t("newSession.noGoal")}</SelectItem>
+        {own.map((g) => (
+          <SelectItem key={g.id} value={g.id}>
+            {g.title}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
 }
 
 export function SessionInfo({
@@ -131,6 +186,9 @@ export function SessionInfo({
           ) : (
             <span className="text-muted-foreground">—</span>
           )}
+        </Row>
+        <Row label={t("details.goal")}>
+          <SessionGoal session={session} />
         </Row>
       </Block>
 

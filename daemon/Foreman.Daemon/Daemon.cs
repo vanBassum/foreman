@@ -16,6 +16,7 @@ public sealed class Daemon(
     AppTunnel tunnel,
     DevProcesses processes,
     Updater updater,
+    UsageMonitor usage,
     ILogger<Daemon> logger) : BackgroundService
 {
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
@@ -58,7 +59,8 @@ public sealed class Daemon(
                 foreach (var (id, task) in _running)
                     if (task.IsCompleted) _running.TryRemove(id, out _);
 
-                var poll = await client.Poll(options.Capacity, _running.Keys.ToList(), processes.Report(), ct);
+                var poll = await client.Poll(options.Capacity, _running.Keys.ToList(), processes.Report(), usage.Latest, ct);
+                usage.Tick(ct);
                 foreach (var command in poll.Commands ?? [])
                 {
                     logger.LogInformation("Process {Process}: {Action}, as asked in Foreman", command.ProcessId, command.Action);

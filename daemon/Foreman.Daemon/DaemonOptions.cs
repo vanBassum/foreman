@@ -20,7 +20,7 @@ public sealed class DaemonOptions
     /// <summary>The name proposed when pairing; the machine name by default.</summary>
     public string? Name { get; set; }
 
-    /// <summary>How many sessions run at once.</summary>
+    /// <summary>How many sessions run at once, unless the owner set a limit for the worker in Foreman: that one holds then.</summary>
     public int Capacity { get; set; } = 2;
 
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(2);

@@ -171,24 +171,42 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
 
     /// <summary>
     /// The daemon's heartbeat. Sessions this worker had running that the daemon
-    /// no longer runs (it restarted) are queued again; then it takes up to
-    /// <paramref name="capacity"/> minus what it runs of the queued sessions
-    /// of projects its owner is in: those meant for this worker, and those for
-    /// any worker that its owner started or that are of a project it is lent to.
+    /// no longer runs (it restarted) are queued again; then it takes queued
+    /// sessions of projects its owner is in (those meant for this worker, and
+    /// those for any worker that its owner started or that are of a project it
+    /// is lent to) until as many run on it as it may run at once: the owner's
+    /// <see cref="Worker.MaxSessions"/>, or else the daemon's own
+    /// <paramref name="capacity"/>. The rest stay queued. A lower limit lets
+    /// running sessions finish; a higher one takes more at this poll.
     /// </summary>
     public async Task<PollResultDto> Poll(Guid workerId, int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct)
     {
-        var worker = await db.Workers.AsNoTracking().SingleAsync(w => w.Id == workerId, ct);
         var now = Now;
         var runningIds = running.ToList();
+        var reported = Math.Clamp(capacity, 0, MaxCapacity);
+
+        // One poll of a worker at a time: the update locks the worker's row until
+        // the commit, so two polls cannot both count the same free place.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Workers.Where(w => w.Id == workerId)
+            .ExecuteUpdateAsync(u => u.SetProperty(w => w.ReportedCapacity, reported), ct);
+        var worker = await db.Workers.AsNoTracking().SingleAsync(w => w.Id == workerId, ct);
 
         await db.AgentSessions
             .Where(s => s.WorkerId == workerId && s.Status == AgentSessionStatus.Running && !runningIds.Contains(s.Id))
             .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, AgentSessionStatus.Queued), ct);
 
-        var free = Math.Clamp(capacity, 0, MaxCapacity) - running.Count;
+        // What runs: what Foreman counts on it, or what the daemon still runs
+        // (a turn Foreman took away, finishing), whichever is more.
+        var active = await db.AgentSessions.CountAsync(s => s.WorkerId == workerId
+            && (s.Status == AgentSessionStatus.Running || s.Status == AgentSessionStatus.Waiting), ct);
+        var free = (worker.MaxSessions ?? reported) - Math.Max(active, running.Count);
         var jobs = new List<WorkerJobDto>();
-        if (free <= 0) return new PollResultDto(worker.Id, worker.Name, jobs);
+        if (free <= 0)
+        {
+            await transaction.CommitAsync(ct);
+            return new PollResultDto(worker.Id, worker.Name, jobs);
+        }
 
         var queued = await db.AgentSessions
             .Where(s => s.Status == AgentSessionStatus.Queued
@@ -211,6 +229,7 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                     .SetProperty(s => s.UpdatedAt, now), ct);
             if (taken == 1) jobs.Add(await Job(candidate.Id, ct));
         }
+        await transaction.CommitAsync(ct);
         return new PollResultDto(worker.Id, worker.Name, jobs);
     }
 

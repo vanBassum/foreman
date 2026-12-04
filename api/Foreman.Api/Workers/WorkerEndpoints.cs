@@ -13,9 +13,13 @@ public sealed record PairingTokenInput(string? DeviceCode);
 
 public sealed record PairingAllowInput(string? Name);
 
-public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null);
+/// <param name="Usage">The Claude subscription's usage limits as the daemon knows them; for the worker's owner alone.</param>
+public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null, UsageReportInput? Usage = null);
 
 public sealed record ProcessActionInput(string? Action);
+
+/// <summary>Null: as many as the worker itself asks for.</summary>
+public sealed record MaxSessionsInput(int? MaxSessions);
 
 public sealed record CheckoutInput(string? Path, string? Branch);
 
@@ -57,6 +61,7 @@ public static class WorkerEndpoints
         services.AddScoped<WorkerService>();
         services.AddSingleton<WorkerProcesses>();
         services.AddSingleton<WorkerReleases>();
+        services.AddSingleton<WorkerUsage>();
         return services;
     }
 
@@ -125,12 +130,24 @@ public static class WorkerEndpoints
             })
             .WithName("WorkerPairing_Deny");
 
+        // The Claude subscription usage of the user's own workers: their own account, so never anyone else's.
+        ui.MapGet("/usage", async (HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.ListUsage(Acting.From(http.User), ct)))
+            .WithName("Worker_Usage")
+            .Produces<List<WorkerUsageDto>>();
+
         ui.MapPut("/{id:guid}", async (Guid id, PairingAllowInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
             {
                 await ws.RenameWorker(Acting.From(http.User), id, input.Name, ct);
                 return Results.NoContent();
             })
             .WithName("Worker_Rename");
+
+        // How many sessions may run on the worker at once; null: the worker's own setting.
+        ui.MapPut("/{id:guid}/max-sessions", async (Guid id, MaxSessionsInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.SetWorkerMaxSessions(Acting.From(http.User), id, input.MaxSessions, ct)))
+            .WithName("Worker_SetMaxSessions")
+            .Produces<WorkerDto>();
 
         ui.MapDelete("/{id:guid}", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
             {
@@ -170,9 +187,10 @@ public static class WorkerEndpoints
 
         var daemon = app.MapGroup(DaemonPath).WithTags("Worker").RequireAuthorization(WorkerTokenHandler.Policy).AddEndpointFilter(Refusals);
 
-        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, WorkerProcesses processes, CancellationToken ct) =>
+        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, WorkerProcesses processes, WorkerUsage usage, CancellationToken ct) =>
             {
                 var workerId = WorkerTokenHandler.GetWorkerId(http.User);
+                usage.Reported(workerId, input.Usage);
                 var result = await workers.Poll(workerId, input.Capacity, input.Running ?? [], ct);
                 var reported = input.Processes ?? [];
                 var projectOf = await workers.ProjectsOf(reported.Where(p => p.ProjectId is null && p.SessionId is not null).Select(p => p.SessionId!.Value), ct);

@@ -101,6 +101,8 @@ function SessionRow({
 export function ProjectTree() {
   const { t } = useTranslation()
   const { loaded, failed, projects, sessions, startNewSession } = useWorkspace()
+  const { setOpenMobile } = useSidebar()
+  const { pathname } = useLocation()
   const waiting = sessions.filter((s) => s.status === "waiting")
 
   return (
@@ -161,8 +163,17 @@ export function ProjectTree() {
                   className="group/collapsible"
                 >
                   <SidebarMenuItem>
-                    <CollapsibleTrigger asChild>
-                      <SidebarMenuButton tooltip={project.name}>
+                    {/* The project opens its overview (its goals); the chevron folds its sessions. */}
+                    <SidebarMenuButton
+                      asChild
+                      tooltip={project.name}
+                      isActive={pathname === `/projects/${project.id}`}
+                      className="group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+                    >
+                      <Link
+                        to={`/projects/${project.id}`}
+                        onClick={() => setOpenMobile(false)}
+                      >
                         {project.members.length > 0 || !project.mine ? (
                           <Users />
                         ) : (
@@ -176,21 +187,16 @@ export function ProjectTree() {
                             aria-label={t("workspace.waitingCount", {
                               count: waitingHere,
                             })}
-                            className="ml-auto flex size-4 items-center justify-center rounded-full bg-attention text-[10px] font-semibold text-white"
+                            className="ml-auto flex size-4 shrink-0 items-center justify-center rounded-full bg-attention text-[10px] font-semibold text-white"
                           >
                             {waitingHere}
                           </span>
                         )}
-                        <ChevronRight
-                          className={cn(
-                            "transition-transform group-data-[state=open]/collapsible:rotate-90",
-                            waitingHere === 0 && "ml-auto"
-                          )}
-                        />
-                      </SidebarMenuButton>
-                    </CollapsibleTrigger>
+                      </Link>
+                    </SidebarMenuButton>
                     <SidebarMenuAction
                       showOnHover
+                      className="right-7"
                       title={t("workspace.newSessionIn", {
                         project: project.name,
                       })}
@@ -198,6 +204,15 @@ export function ProjectTree() {
                     >
                       <Plus />
                     </SidebarMenuAction>
+                    <CollapsibleTrigger asChild>
+                      <SidebarMenuAction
+                        aria-label={t("workspace.toggleSessions", {
+                          project: project.name,
+                        })}
+                      >
+                        <ChevronRight className="transition-transform group-data-[state=open]/collapsible:rotate-90" />
+                      </SidebarMenuAction>
+                    </CollapsibleTrigger>
                     <CollapsibleContent>
                       <SidebarMenuSub>
                         {own.map((s) => (

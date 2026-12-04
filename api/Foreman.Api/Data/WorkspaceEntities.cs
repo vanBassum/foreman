@@ -88,6 +88,15 @@ public sealed class Worker
 
     /// <summary>SHA-256 of the daemon's token; the token itself is never stored. Deleting the worker revokes it.</summary>
     public required byte[] TokenHash { get; set; }
+
+    /// <summary>
+    /// How many sessions may run on it at once, as its owner set it in Foreman;
+    /// null: as many as the daemon asks for (<see cref="ReportedCapacity"/>).
+    /// </summary>
+    public int? MaxSessions { get; set; }
+
+    /// <summary>How many sessions the daemon asked for at its last poll (its own Capacity setting).</summary>
+    public int? ReportedCapacity { get; set; }
 }
 
 /// <summary>
@@ -209,6 +218,9 @@ public sealed class AgentSession
     /// <summary>The last message the agent has had; later ones from people are still to do.</summary>
     public long HandledThroughMessageId { get; set; }
 
+    /// <summary>The goal of the project it works towards, if any.</summary>
+    public Guid? GoalId { get; set; }
+
     public List<SessionMessage> Messages { get; set; } = [];
 }
 
@@ -232,4 +244,39 @@ public sealed class SessionMessage
     /// <summary>What the agent did along the way, one line each.</summary>
     public List<string> Steps { get; set; } = [];
     public DateTime CreatedAt { get; set; }
+}
+
+public enum GoalStatus
+{
+    Open,
+    InProgress,
+    Done,
+    Cancelled,
+}
+
+/// <summary>
+/// Something a project means to reach: a title, what it is about, and where it
+/// stands. People (or their AI) set the status; sessions may work towards it
+/// (<see cref="AgentSession.GoalId"/>), several per goal. No tasks, order or
+/// planning: just what there is to reach, and which sessions are on it.
+/// </summary>
+public sealed class Goal
+{
+    public const int TitleMaxLength = 200;
+    public const int DescriptionMaxLength = 10_000;
+
+    public Guid Id { get; set; }
+    public Guid ProjectId { get; set; }
+    public required string Title { get; set; }
+
+    /// <summary>Markdown; empty when there is nothing more to say than the title.</summary>
+    public required string Description { get; set; }
+    public GoalStatus Status { get; set; }
+
+    /// <summary>The person who made it, themselves or through an AI (<see cref="CreatedByClient"/>).</summary>
+    public Guid CreatedByUserId { get; set; }
+    public string? CreatedByClient { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
 }

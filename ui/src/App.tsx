@@ -11,6 +11,7 @@ const LoginPage = lazy(() => import("./pages/LoginPage"))
 const ConnectPage = lazy(() => import("./pages/ConnectPage"))
 const PairPage = lazy(() => import("./pages/PairPage"))
 const WorkspacePage = lazy(() => import("./pages/workspace/WorkspacePage"))
+const ProjectPage = lazy(() => import("./pages/workspace/ProjectPage"))
 const SettingsLayout = lazy(() => import("./pages/settings/SettingsLayout"))
 const SettingsIndex = lazy(() => import("./pages/settings/SettingsIndex"))
 const UsersPage = lazy(() => import("./pages/settings/UsersPage"))
@@ -60,6 +61,7 @@ export default function App() {
             }
           >
             <Route path="/" element={<WorkspacePage />} />
+            <Route path="/projects/:projectId" element={<ProjectPage />} />
 
             {/* Settings: one screen, a section per subject. Sections are
                 listed in SettingsLayout (SETTINGS_SECTIONS). */}

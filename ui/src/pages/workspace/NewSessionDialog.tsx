@@ -33,7 +33,7 @@ import { useWorkspace } from "./WorkspaceProvider"
  * for whichever worker takes it up. It works in all the project's repositories.
  */
 export function NewSessionDialog() {
-  const { newSessionFor, closeNewSession } = useWorkspace()
+  const { newSessionFor, newSessionGoal, closeNewSession } = useWorkspace()
   return (
     <Dialog
       open={newSessionFor !== null}
@@ -41,7 +41,10 @@ export function NewSessionDialog() {
     >
       {/* Mounted per opening, so every new session starts from an empty form. */}
       {newSessionFor !== null && (
-        <NewSessionForm initialProjectId={newSessionFor} />
+        <NewSessionForm
+          initialProjectId={newSessionFor}
+          initialGoalId={newSessionGoal}
+        />
       )}
     </Dialog>
   )
@@ -50,11 +53,28 @@ export function NewSessionDialog() {
 /** No worker chosen: the session waits for whichever worker takes it up. */
 const ANY = "any"
 
-function NewSessionForm({ initialProjectId }: { initialProjectId: string }) {
+/** No goal chosen. */
+const NONE = "none"
+
+function NewSessionForm({
+  initialProjectId,
+  initialGoalId,
+}: {
+  initialProjectId: string
+  initialGoalId: string | null
+}) {
   const { t } = useTranslation()
-  const { projects, workers, createSession, closeNewSession } = useWorkspace()
+  const { projects, workers, goals, createSession, closeNewSession } =
+    useWorkspace()
   const [projectId, setProjectId] = useState(initialProjectId)
   const [workerId, setWorkerId] = useState(ANY)
+  const [goalId, setGoalId] = useState(initialGoalId ?? NONE)
+  // Goals still to reach, and the one asked for.
+  const projectGoals = goals.filter(
+    (g) =>
+      g.projectId === projectId &&
+      (g.id === goalId || (g.status !== "done" && g.status !== "cancelled"))
+  )
   const [title, setTitle] = useState("")
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(false)
@@ -78,6 +98,7 @@ function NewSessionForm({ initialProjectId }: { initialProjectId: string }) {
               workerId: workerId === ANY ? null : workerId,
               title: title.trim(),
               message: message.trim(),
+              goalId: goalId === NONE ? null : goalId,
             })
           } catch {
             // Reported already; the form stays open to try again.
@@ -99,6 +120,7 @@ function NewSessionForm({ initialProjectId }: { initialProjectId: string }) {
               onValueChange={(id) => {
                 setProjectId(id)
                 setWorkerId(ANY)
+                setGoalId(NONE)
               }}
             >
               <SelectTrigger className="w-full">
@@ -137,6 +159,25 @@ function NewSessionForm({ initialProjectId }: { initialProjectId: string }) {
                       </SelectItem>
                     )
                   })}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
+
+          {projectGoals.length > 0 && (
+            <Field>
+              <FieldLabel>{t("newSession.goal")}</FieldLabel>
+              <Select value={goalId} onValueChange={setGoalId}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE}>{t("newSession.noGoal")}</SelectItem>
+                  {projectGoals.map((g) => (
+                    <SelectItem key={g.id} value={g.id}>
+                      {g.title}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </Field>
