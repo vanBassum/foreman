@@ -172,6 +172,22 @@
   * {
     @apply border-border outline-ring/50;
   }
+  /* Every scroll area in the theme's colours: thin, a thumb like a border,
+     no track. color-scheme also darkens what the browser draws itself. */
+  :root {
+    color-scheme: light;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  *:hover {
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 50%, transparent)
+      transparent;
+  }
   body {
     @apply bg-background text-foreground;
   }
