@@ -51,6 +51,19 @@ public static class ForwardingEndpoints
             })
             .AllowAnonymous()
             .WithTags("Workers");
+
+        // Asked by the TLS proxy in front of the app hosts before it gets a
+        // certificate for one on demand: only an app host of a worker that
+        // exists, so nobody can burn the domain's certificate limit with
+        // made-up names. Says no more than whether that worker exists.
+        app.MapGet("/api/forward/certificate", async (string? domain, Forwarding forwarding,
+                ForemanDbContext db, CancellationToken ct) =>
+            {
+                if (forwarding.Parse(new HostString(domain ?? "")) is not { } address) return Results.NotFound();
+                return await db.Workers.AnyAsync(w => w.Id == address.WorkerId, ct) ? Results.Ok() : Results.NotFound();
+            })
+            .AllowAnonymous()
+            .ExcludeFromDescription();
         return app;
     }
 }

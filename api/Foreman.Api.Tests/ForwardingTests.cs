@@ -106,6 +106,17 @@ public sealed class ForwardingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_certificate_is_only_for_the_app_host_of_a_worker_that_exists()
+    {
+        var (_, worker) = await Owner();
+        Assert.Equal(HttpStatusCode.OK, (await Get($"/api/forward/certificate?domain=5173-{worker:N}.foreman.test")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Get($"/api/forward/certificate?domain=5173-{Guid.NewGuid():N}.foreman.test")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Get($"/api/forward/certificate?domain=5173-{worker:N}.elsewhere.test")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Get("/api/forward/certificate?domain=foreman.test")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Get("/api/forward/certificate")).StatusCode);
+    }
+
+    [Fact]
     public async Task Without_access_an_app_page_goes_by_Foreman_and_a_cookie_is_for_one_app_only()
     {
         var (ann, worker) = await Owner();
