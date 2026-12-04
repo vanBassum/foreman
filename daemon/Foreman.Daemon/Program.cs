@@ -11,6 +11,11 @@ using Foreman.Daemon;
 Updater.CleanUp();
 
 var builder = Host.CreateApplicationBuilder(args);
+// Foreman's address and the work directory as remembered from an earlier
+// start, or asked for: a downloaded worker also starts with a double-click.
+WorkerSettings.Apply(builder.Configuration, WorkerSettings.DefaultPath);
+if (WorkerSettings.NormalizeUrl(builder.Configuration["Foreman:ApiUrl"]) is null)
+    return Stop("Foreman:ApiUrl must be the address of Foreman, e.g. https://foreman.example.nl.");
 
 builder.Services.AddWindowsService(o => o.ServiceName = "Foreman daemon");
 builder.Services.AddSystemd();
@@ -57,7 +62,31 @@ builder.Services.AddSingleton<AgentToolServer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentToolServer>());
 builder.Services.AddHostedService<Daemon>();
 
-builder.Build().Run();
+try
+{
+    builder.Build().Run();
+}
+catch (OptionsValidationException e)
+{
+    return Stop([.. e.Failures]);
+}
 
 // Stopped for an update: the new version takes over.
 Updater.RestartIfUpdated();
+// As RestartIfUpdated left it: 1 asks a service manager to start the new version.
+return Environment.ExitCode;
+
+/// <summary>A setting is missing or wrong: say which, without a stack trace.</summary>
+static int Stop(params string[] failures)
+{
+    Console.Error.WriteLine();
+    foreach (var failure in failures) Console.Error.WriteLine($"  {failure}");
+    Console.Error.WriteLine($"  Settings: --Foreman:ApiUrl=https://... on the command line, or {WorkerSettings.DefaultPath}");
+    if (WorkerSettings.CanAsk && OperatingSystem.IsWindows())
+    {
+        // Started with a double-click, the window would close before it is read.
+        Console.Error.WriteLine("  Press Enter to close.");
+        Console.ReadLine();
+    }
+    return 1;
+}

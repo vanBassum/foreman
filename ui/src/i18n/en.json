@@ -171,7 +171,7 @@
   "workers.addDescription": "Download the worker and run it on the machine. It needs git and Claude Code, signed in with your Claude account.",
   "workers.autoUpdate": "It keeps itself up to date: when Foreman has a new version, the worker installs it once no session runs and no process is running, and restarts.",
   "workers.noRelease": "This Foreman has no worker builds to download (a local build). Run the worker from the source instead:",
-  "workers.addSteps": "The worker shows a link and a code, and opens the browser if the machine has one. Open the link anywhere, sign in, and allow it. It then keeps its token in .foreman in the work directory (~/foreman-work unless --Foreman:WorkDirectory says otherwise).",
+  "workers.addSteps": "Or start it with a double-click: it asks for this address once and remembers it. The worker then shows a link and a code, and opens the browser if the machine has one. Open the link anywhere, sign in, and allow it. It then keeps its token in .foreman in the work directory (~/foreman-work unless --Foreman:WorkDirectory says otherwise).",
   "workers.permissions": "Claude Code runs there without asking permission (bypassPermissions): it can do anything the worker's user can. Use a machine or VM set up for it.",
   "pair.title": "Pair a worker",
   "pair.enterCode": "Enter the code the daemon shows.",
