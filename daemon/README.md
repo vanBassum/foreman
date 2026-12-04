@@ -1,3 +1,58 @@
 # Foreman daemon
 
-The background service of Foreman, in .NET. Not set up yet.
+A headless development worker. It pairs with one Foreman account, then takes that account's queued sessions and runs [Claude Code](https://docs.claude.com/en/docs/claude-code) for each of them in its work directory. Everything after the first start is done in Foreman's web UI or over MCP.
+
+## Needs
+
+- .NET 10 (to build and run it; `dotnet publish` gives a single folder to copy).
+- `git`, with access to the project repositories (SSH key or credential helper). Git never prompts: there is nobody to answer.
+- Claude Code (`claude`), signed in on this machine with your Claude account (`claude` once, interactively). The daemon uses that sign-in; it has no API key of its own.
+
+## Start
+
+```powershell
+cd daemon/Foreman.Daemon
+dotnet run -- --Foreman:ApiUrl=https://foreman.example.nl --Foreman:WorkDirectory=D:/foreman-work
+```
+
+The first time it has no token. It prints a link and a code, and opens the browser if the machine has one:
+
+```text
+  Pair this worker with your Foreman account:
+    open   https://foreman.example.nl/pair?code=WDJB-MJHT
+    code   WDJB-MJHT
+```
+
+Open the link on any device, sign in, and allow it (OAuth device flow, as with a TV app). The daemon then gets its own token and keeps it in `<WorkDirectory>/.foreman/credentials.json`. Removing the worker under **Settings → Workers** revokes the token; the daemon then asks to be paired again.
+
+## Settings
+
+Section `Foreman` in `appsettings.json`, environment variables (`Foreman__ApiUrl`) or the command line (`--Foreman:ApiUrl=…`).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ApiUrl` | (required) | Foreman's address, the origin of the UI |
+| `WorkDirectory` | `~/foreman-work` | The one folder Foreman works in. Do your own manual work elsewhere |
+| `Name` | machine name | Proposed name when pairing |
+| `Capacity` | `2` | Sessions at once |
+| `OpenBrowser` | `true` | Open the pairing link in a local browser |
+| `ForwardApps` | `true` | Let the worker's owner open apps on this machine's localhost through Foreman |
+| `Claude:Command` | `claude` | Claude Code on the PATH, or a full path |
+| `Claude:PermissionMode` | `bypassPermissions` | See below |
+| `Claude:Model` | Claude Code's default | e.g. `sonnet` |
+
+## What it does
+
+- Every 2 seconds it asks Foreman for work (`POST /api/worker/poll`), which is also how Foreman knows it is online.
+- A session gets its own folder, `<WorkDirectory>/<project>/<session>`, with a subfolder per repository of the project. Each subfolder is a git worktree on the session's own branch `foreman/<session>`, branched without tracking from the repository's default branch, so sessions next to each other do not touch each other's files and nothing is pushed by accident. The clones the worktrees come from are in `.foreman/repos`.
+- It runs `claude -p --output-format stream-json` in that folder with the new messages, and passes each piece of text and the tools used ("Edited api/Program.cs", "Ran dotnet test") on to the session as they come. Follow-up messages continue the same Claude Code conversation (`--resume`).
+- When the daemon restarts in the middle of a turn, Foreman queues that session again.
+- It keeps a WebSocket open to Foreman (`/api/worker/tunnel`). Through it the worker's owner opens what runs on this machine's `localhost` (a dev server the agent started) at `https://<port>-<worker>.<Foreman's host>`; see "Apps on workers" in the main README. No port on this machine is opened to the network.
+
+## Permissions: read this
+
+The first version runs Claude Code with `--permission-mode bypassPermissions`: the agent may run any command and change any file the daemon's user can, without asking. Approvals through Foreman ("Waiting for your permission") come later. Until then, run the daemon only on a machine or VM set up for it, under a user without access to anything it should not touch.
+
+## Develop
+
+`dotnet test` in `daemon/` (needs git on the PATH: the tests make real worktrees).

@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Foreman.Daemon.Tests/Foreman.Daemon.Tests.csproj" />
+  <Project Path="Foreman.Daemon/Foreman.Daemon.csproj" />
+</Solution>

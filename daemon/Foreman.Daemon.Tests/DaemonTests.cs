@@ -1,0 +1,158 @@
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Foreman.Daemon.Tests;
+
+public sealed class AgentTranscriptTests
+{
+    private static readonly string Folder = Path.Combine(Path.GetTempPath(), "work", "foreman", "abcd1234");
+
+    private static string Json(string s) => s.Replace('\'', '"');
+
+    private static string Tool(string name, string input) =>
+        Json($"{{'type':'assistant','message':{{'content':[{{'type':'tool_use','name':'{name}','input':{input}}}]}}}}");
+
+    private static string Text(string text) =>
+        Json($"{{'type':'assistant','message':{{'content':[{{'type':'text','text':'{text}'}}]}}}}");
+
+    [Fact]
+    public void Text_goes_out_at_once_with_the_tools_used_before_it()
+    {
+        var transcript = new AgentTranscript(Folder);
+        var file = Path.Combine(Folder, "api", "Program.cs").Replace("\\", "\\\\");
+
+        Assert.Empty(transcript.Read(Json("{'type':'system','subtype':'init','session_id':'s-1'}")));
+        var first = Assert.Single(transcript.Read(Text("I will add the endpoint.")));
+        Assert.Equal("I will add the endpoint.", first.Text);
+        Assert.Empty(first.Steps);
+
+        Assert.Empty(transcript.Read(Tool("Edit", Json($"{{'file_path':'{file}'}}"))));
+        Assert.Empty(transcript.Read(Tool("Bash", Json("{'command':'dotnet test\\nmore'}"))));
+        Assert.Empty(transcript.Read(Tool("TodoWrite", "{}")));
+        Assert.Empty(transcript.Read(Json("{'type':'user','message':{'content':[{'type':'tool_result'}]}}")));
+
+        var second = Assert.Single(transcript.Read(Text("Done.")));
+        Assert.Equal("Done.", second.Text);
+        Assert.Equal(["Edited api/Program.cs", "Ran dotnet test"], second.Steps);
+
+        Assert.Empty(transcript.Read(Json("{'type':'result','subtype':'success','is_error':false,'result':'Done.','session_id':'s-1'}")));
+        Assert.Null(transcript.Flush());
+        Assert.Equal("s-1", transcript.SessionId);
+        Assert.False(transcript.Failed);
+    }
+
+    [Fact]
+    public void Steps_without_text_go_out_after_a_while_and_at_the_end()
+    {
+        var now = DateTime.UtcNow;
+        var transcript = new AgentTranscript(Folder, () => now);
+        Assert.Empty(transcript.Read(Tool("Glob", Json("{'pattern':'**/*.cs'}"))));
+        now += AgentTranscript.StepDelay;
+        var waited = Assert.Single(transcript.Read(Json("{'type':'user','message':{'content':[]}}")));
+        Assert.Equal("", waited.Text);
+        Assert.Equal(["Looked for **/*.cs"], waited.Steps);
+
+        Assert.Empty(transcript.Read(Tool("Read", Json("{'file_path':'x.cs'}"))));
+        Assert.Equal(["Read x.cs"], transcript.Flush()?.Steps);
+    }
+
+    [Fact]
+    public void An_error_result_and_noise_are_read_as_such()
+    {
+        var transcript = new AgentTranscript(Folder);
+        Assert.Empty(transcript.Read("not json"));
+        Assert.Empty(transcript.Read(""));
+        transcript.Read(Json("{'type':'result','subtype':'error_max_turns','is_error':true,'result':'Too many turns'}"));
+        Assert.True(transcript.Failed);
+        Assert.Equal("Too many turns", transcript.ResultText);
+    }
+}
+
+public sealed class SessionRunnerTests
+{
+    private static Job Job(params JobMessage[] messages) =>
+        new(Guid.NewGuid(), "Foreman", [new Repository(Guid.NewGuid(), "api", "x"), new Repository(Guid.NewGuid(), "ui", "y")], null, null, messages);
+
+    [Fact]
+    public void One_message_goes_as_it_is_several_say_who_wrote_them()
+    {
+        Assert.Equal("Go.", SessionRunner.Prompt(Job(new JobMessage(1, "Ann", "Go."))));
+        Assert.Equal("Ann:\nGo.\n\nChatGPT for Ann:\nFaster.",
+            SessionRunner.Prompt(Job(new JobMessage(1, "Ann", "Go."), new JobMessage(2, "ChatGPT for Ann", "Faster."))));
+    }
+
+    [Fact]
+    public void The_agent_is_told_where_it_works()
+    {
+        var context = SessionRunner.Context(Job(), "foreman/abcd1234");
+        Assert.Contains("api/, ui/", context);
+        Assert.Contains("foreman/abcd1234", context);
+    }
+}
+
+public sealed class SessionFoldersTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "foreman-daemon-tests", Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        try
+        {
+            // Git marks its objects read-only.
+            foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private static async Task<string> Git(string directory, params string[] arguments)
+    {
+        var result = await Processes.Run("git", arguments, directory, CancellationToken.None);
+        Assert.True(result.ExitCode == 0, result.Error);
+        return result.Output.Trim();
+    }
+
+    /// <summary>A repository with one commit, to clone from by its path.</summary>
+    private async Task<string> Origin(string name)
+    {
+        var origin = Path.Combine(_root, "origin", name);
+        Directory.CreateDirectory(origin);
+        await Git(origin, "init", "-q", "-b", "main");
+        await File.WriteAllTextAsync(Path.Combine(origin, "README.md"), name);
+        await Git(origin, "add", ".");
+        await Git(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first");
+        return origin;
+    }
+
+    [Fact]
+    public async Task Every_repository_gets_a_worktree_on_the_sessions_branch_and_later_ones_are_added()
+    {
+        var options = new DaemonOptions { WorkDirectory = Path.Combine(_root, "work") };
+        var folders = new SessionFolders(options, NullLogger<SessionFolders>.Instance);
+        var api = new Repository(Guid.NewGuid(), "api", await Origin("api"));
+        var session = Guid.NewGuid();
+        var job = new Job(session, "Why am I broke", [api], null, null, []);
+
+        var (path, branch) = await folders.Prepare(job, CancellationToken.None);
+        Assert.Equal(Path.Combine(options.WorkDirectory, "why-am-i-broke", SessionFolders.ShortId(session)), path);
+        Assert.Equal(SessionFolders.BranchFor(session), branch);
+        Assert.Equal("api", await File.ReadAllTextAsync(Path.Combine(path, "api", "README.md")));
+        Assert.Equal(branch, await Git(Path.Combine(path, "api"), "branch", "--show-current"));
+        // Not tracking the default branch: a push must never land there.
+        Assert.Equal("", (await Processes.Run("git", ["config", $"branch.{branch}.merge"], Path.Combine(path, "api"), CancellationToken.None)).Output.Trim());
+
+        var ui = new Repository(Guid.NewGuid(), "ui", await Origin("ui"));
+        var again = job with { Repositories = [api, ui], Checkout = new Checkout(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), branch, path) };
+        await folders.Prepare(again, CancellationToken.None);
+        Assert.Equal("ui", await File.ReadAllTextAsync(Path.Combine(path, "ui", "README.md")));
+    }
+
+    [Theory]
+    [InlineData("Why am I broke", "why-am-i-broke")]
+    [InlineData("  SourFace!! ", "sourface")]
+    [InlineData("***", "project")]
+    public void A_project_name_becomes_a_folder_name(string name, string slug) =>
+        Assert.Equal(slug, SessionFolders.Slug(name));
+}

@@ -1,0 +1,90 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Foreman.Daemon;
+
+/* -------------------------------------------------------------------------- */
+/*  The API's shapes, as the daemon uses them                                 */
+/*  (api/Foreman.Api/Workers/WorkerService.cs).                               */
+/* -------------------------------------------------------------------------- */
+
+public sealed record PairingStart(
+    string DeviceCode,
+    string UserCode,
+    string VerificationUri,
+    string VerificationUriComplete,
+    int ExpiresIn,
+    int Interval);
+
+public sealed record PairingToken(string Token, Guid WorkerId, string WorkerName);
+
+public sealed record Repository(Guid Id, string Name, string Url);
+
+public sealed record Checkout(Guid Id, Guid ProjectId, Guid WorkerId, string Branch, string Path);
+
+public sealed record JobMessage(long Id, string From, string Text);
+
+public sealed record Job(
+    Guid SessionId,
+    string ProjectName,
+    IReadOnlyList<Repository> Repositories,
+    Checkout? Checkout,
+    string? AgentSessionId,
+    IReadOnlyList<JobMessage> Messages);
+
+public sealed record PollResult(Guid WorkerId, string WorkerName, IReadOnlyList<Job> Jobs);
+
+/// <summary>The API refused the daemon's token: the worker was removed, or its owner blocked.</summary>
+public sealed class UnpairedException() : Exception("The worker's token is no longer valid.");
+
+/// <summary>The daemon's calls to Foreman.</summary>
+public sealed class ForemanClient(HttpClient http)
+{
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public string? Token { get; set; }
+
+    public async Task<PairingStart> StartPairing(string name, CancellationToken ct) =>
+        await Send<PairingStart>(HttpMethod.Post, "/api/worker/pair", new { name }, ct);
+
+    /// <summary>The token once allowed; null while still pending. Throws on a denied or expired pairing.</summary>
+    public async Task<PairingToken?> PollPairing(string deviceCode, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync("/api/worker/pair/token", new { deviceCode }, Json, ct);
+        if (response.IsSuccessStatusCode)
+            return (await response.Content.ReadFromJsonAsync<PairingToken>(Json, ct))!;
+        var error = response.StatusCode == HttpStatusCode.BadRequest
+            ? (await response.Content.ReadFromJsonAsync<JsonElement>(Json, ct)).GetProperty("error").GetString()
+            : null;
+        return error == "authorization_pending" ? null : throw new InvalidOperationException($"Pairing failed: {error ?? response.StatusCode.ToString()}.");
+    }
+
+    public Task<PollResult> Poll(int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct) =>
+        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running }, ct);
+
+    public Task<Checkout> ReportCheckout(Guid sessionId, string path, string branch, CancellationToken ct) =>
+        Send<Checkout>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/checkout", new { path, branch }, ct);
+
+    public Task AddMessage(Guid sessionId, string text, IReadOnlyList<string> steps, CancellationToken ct) =>
+        Send<JsonElement>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/messages", new { text, steps }, ct);
+
+    public Task Finish(Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct) =>
+        Send<JsonElement?>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/finish",
+            new { handledThrough, agentSessionId, failed, error }, ct);
+
+    private async Task<T> Send<T>(HttpMethod method, string path, object body, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(method, path) { Content = JsonContent.Create(body, options: Json) };
+        if (Token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        using var response = await http.SendAsync(request, ct);
+        if (response.StatusCode == HttpStatusCode.Unauthorized && Token is not null) throw new UnpairedException();
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException(
+                $"{method} {path}: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync(ct)}", null, response.StatusCode);
+        if (response.StatusCode == HttpStatusCode.NoContent) return default!;
+        return (await response.Content.ReadFromJsonAsync<T>(Json, ct))!;
+    }
+}
