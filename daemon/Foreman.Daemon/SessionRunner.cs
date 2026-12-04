@@ -144,14 +144,20 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         if (job.Repositories.Count > 0)
             context.Append("Your working folder holds the project's repositories, each in its own subfolder: ")
                 .Append(string.Join(", ", job.Repositories.Select(r => r.Name + "/")))
-                .Append($". Each is a git worktree on the branch {branch}, made for this session only.");
+                .Append($". Each is a git worktree on the branch {branch}, made for this session only. ")
+            .Append("Files git ignores (local settings such as appsettings.Development.json or .env) are not in it: when a server needs one, ")
+            .Append("copy it from another folder of the project next to yours (../main or another session's), or ask the person; never make up secrets.");
         else
             context.Append("The project has no repositories yet: your working folder is empty.");
         context.Append(" Start dev servers, APIs, tools and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
             .Append("they belong to the project and keep running after your turn, other sessions of the project see them too, ")
             .Append("and the person gets a link in Foreman to every localhost address a process prints, to open and test it. ")
             .Append("They run in the project's folder on the main branch, unless you pass folder \"session\" to try your own branch. ")
-            .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman.");
+            .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman. ")
+            .Append("Each address opens on its own, one port per link, in the person's browser, often on another machine: ")
+            .Append("localhost in their browser is not this machine. So a web UI must never call its API at http://localhost:<port>: ")
+            .Append("let the UI's dev server proxy the API's path (Vite's server.proxy, say) and have the UI call it by a relative path, ")
+            .Append("so everything goes through the UI's one address, without CORS.");
         if (job.Title is { Length: > 0 } title)
             context.Append($" The session's title is \"{title}\". When the work has clearly moved on from what it says (a quick question that grew into a feature, say), ")
                 .Append("give the session a short new title with set_session_title.");

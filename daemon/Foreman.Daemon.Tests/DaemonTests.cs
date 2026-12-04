@@ -143,6 +143,9 @@ public sealed class SessionRunnerTests
         var context = SessionRunner.Context(Job(), "foreman/abcd1234");
         Assert.Contains("api/, ui/", context);
         Assert.Contains("foreman/abcd1234", context);
+        // Through Foreman the person's browser reaches one port per link, never the worker's localhost.
+        Assert.Contains("relative path", context);
+        Assert.Contains("Files git ignores", context);
     }
 }
 
