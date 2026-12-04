@@ -9,7 +9,9 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Foreman.Api.Data;
+using Foreman.Api.Endpoints;
 using Foreman.Api.Mcp;
+using Foreman.Api.Workspace;
 
 namespace Foreman.Api.Tests;
 
@@ -27,10 +29,27 @@ public class McpTests : IDisposable
 
     private const string RedirectUri = "http://127.0.0.1:33418/callback";
 
-    private readonly ForemanApiFactory _factory = new();
+    private readonly FakeFetcher _fetcher = new();
+    private readonly ForemanApiFactory _factory;
     private readonly HttpClient _client;
 
-    public McpTests() => _client = _factory.CreateClient();
+    public McpTests()
+    {
+        _factory = new ForemanApiFactory(services: s => s.AddSingleton<IAttachmentFetcher>(_fetcher));
+        _client = _factory.CreateClient();
+    }
+
+    /// <summary>The internet, as far as the tests go: whatever URL is asked for, these bytes.</summary>
+    private sealed class FakeFetcher : IAttachmentFetcher
+    {
+        public List<string> Asked { get; } = [];
+
+        public Task<FetchedFile> Fetch(string url, CancellationToken ct)
+        {
+            Asked.Add(url);
+            return Task.FromResult(new FetchedFile(new Uri(url).Segments[^1], "application/octet-stream", AttachmentTests.Png));
+        }
+    }
 
     public void Dispose() => _factory.Dispose();
 
@@ -511,5 +530,123 @@ public class McpTests : IDisposable
         _factory.Clock.Advance(TimeSpan.FromDays(91));
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await McpPost(token, "ping")).StatusCode);
+    }
+
+    /* ----------------------------- attachments ----------------------------- */
+
+    [Fact]
+    public async Task Starting_and_sending_tell_chatgpt_where_its_files_go()
+    {
+        var token = await Connect(await Join("ann@example.com"));
+        var tools = (await RpcResult(await McpPost(token, "tools/list")))["tools"]!.AsArray();
+        foreach (var name in new[] { "start_session", "send_message" })
+        {
+            var tool = tools.Single(t => t!["name"]!.GetValue<string>() == name)!;
+            Assert.Equal(["files"], tool["_meta"]!["openai/fileParams"]!.AsArray().Select(f => f!.GetValue<string>()));
+            var file = tool["inputSchema"]!["properties"]!["files"]!["items"]!;
+            // ChatGPT wants all four declared, the first two required.
+            foreach (var property in new[] { "download_url", "file_id", "mime_type", "file_name" })
+                Assert.NotNull(file["properties"]![property]);
+            var required = file["required"]!.AsArray().Select(r => r!.GetValue<string>()).ToList();
+            Assert.Contains("download_url", required);
+            Assert.Contains("file_id", required);
+            Assert.NotNull(tool["inputSchema"]!["properties"]!["attachments"]);
+        }
+    }
+
+    [Fact]
+    public async Task An_ai_sends_files_by_chatgpt_file_url_and_inline_and_reads_them_back()
+    {
+        var ann = await Join("ann@example.com");
+        var token = await Connect(ann);
+        await Tool(token, "create_project", new { name = "SourFace" });
+
+        const string chatGptUrl = "https://files.oaiusercontent.com/file-abc?se=2026&sig=secret";
+        var session = (await Tool(token, "start_session", new
+        {
+            project = "SourFace",
+            message = "Fix the layout in the screenshot; the log has the error.",
+            files = new[] { new { download_url = chatGptUrl, file_id = "file-abc", mime_type = "image/png", file_name = "layout.png" } },
+            attachments = new object[] { new { name = "error.log", contentBase64 = Convert.ToBase64String("TypeError: x is undefined"u8.ToArray()) } },
+        }))!;
+        Assert.Equal([chatGptUrl], _fetcher.Asked);
+
+        var sessionId = session["id"]!.GetValue<Guid>();
+        var message = Assert.Single((await Tool(token, "get_session", new { sessionId }))!["messages"]!.AsArray())!;
+        var files = message["attachments"]!.AsArray();
+        Assert.Equal(["layout.png", "error.log"], files.Select(f => f!["name"]!.GetValue<string>()));
+        Assert.True(files[0]!["image"]!.GetValue<bool>());
+
+        // An image comes back as an image the AI can look at; text as text.
+        var image = (await RpcResult(await McpPost(token, "tools/call",
+            new { name = "read_attachment", arguments = new { attachmentId = files[0]!["id"]!.GetValue<Guid>() } })))["content"]!.AsArray();
+        Assert.Equal("image", image[1]!["type"]!.GetValue<string>());
+        Assert.Equal(Convert.ToBase64String(AttachmentTests.Png), image[1]!["data"]!.GetValue<string>());
+        Assert.Equal("image/png", image[1]!["mimeType"]!.GetValue<string>());
+        var text = (await RpcResult(await McpPost(token, "tools/call",
+            new { name = "read_attachment", arguments = new { attachmentId = files[1]!["id"]!.GetValue<Guid>() } })))["content"]!.AsArray();
+        Assert.Equal("TypeError: x is undefined", text[1]!["text"]!.GetValue<string>());
+
+        // A follow-up with a file by URL.
+        var sent = (await Tool(token, "send_message", new { sessionId, text = "And this one.", attachments = new[] { new { url = "https://example.com/b.png" } } }))!;
+        Assert.Equal("b.png", Assert.Single(sent["attachments"]!.AsArray())!["name"]!.GetValue<string>());
+
+        // Someone else's AI reads none of it.
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("attachment_not_found", await ToolError(bobs, "read_attachment", new { attachmentId = files[0]!["id"]!.GetValue<Guid>() }));
+    }
+
+    [Fact]
+    public async Task An_ai_cannot_hand_foreman_a_path_of_its_own_and_is_told_what_works()
+    {
+        var token = await Connect(await Join("ann@example.com"));
+        await Tool(token, "create_project", new { name = "SourFace" });
+
+        var local = await ToolError(token, "start_session", new { project = "SourFace", message = "x", attachments = new[] { new { url = "/mnt/data/screenshot.png" } } });
+        Assert.Contains("local_path_not_supported", local);
+        Assert.Contains("upload_link", local);
+        Assert.Contains("local_path_not_supported", await ToolError(token, "start_session",
+            new { project = "SourFace", message = "x", files = new[] { new { download_url = @"C:\Users\ann\a.png", file_id = "f" } } }));
+        Assert.Contains("attachment_invalid", await ToolError(token, "start_session",
+            new { project = "SourFace", message = "x", attachments = new[] { new { url = "https://example.com/a.png", contentBase64 = "AAAA", name = "a" } } }));
+        Assert.Contains("attachment_invalid", await ToolError(token, "start_session",
+            new { project = "SourFace", message = "x", attachments = new[] { new { name = "a.txt", contentBase64 = "not base64!" } } }));
+        Assert.Contains("attachment_not_found", await ToolError(token, "start_session",
+            new { project = "SourFace", message = "x", attachments = new[] { new { attachmentId = Guid.NewGuid() } } }));
+        Assert.Empty(_fetcher.Asked);
+        Assert.Empty((await Tool(token, "list_sessions"))!.AsArray());
+    }
+
+    [Fact]
+    public async Task An_ai_with_a_shell_uploads_through_a_link_and_sends_the_id()
+    {
+        var ann = await Join("ann@example.com");
+        var token = await Connect(ann);
+        await Tool(token, "create_project", new { name = "SourFace" });
+        var session = (await Tool(token, "start_session", new { project = "SourFace", message = "Start." }))!;
+
+        var link = (await Tool(token, "upload_link", new { project = "SourFace" }))!;
+        var url = new Uri(link["url"]!.GetValue<string>());
+        Assert.StartsWith($"{ForemanApiFactory.Origin}/api/attachments/upload/", url.ToString());
+        Assert.Contains("curl -F", link["howTo"]!.GetValue<string>());
+
+        // As curl -F sends it: no cookie, no CSRF header, no token besides the link.
+        var form = new MultipartFormDataContent { { new ByteArrayContent(AttachmentTests.Png), "file", "screen.png" } };
+        var upload = await _client.PostAsync(url.PathAndQuery, form);
+        Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+        var attachmentId = (await upload.Content.ReadFromJsonAsync<JsonObject>())!["id"]!.GetValue<Guid>();
+        // The raw body works too.
+        var raw = await _client.PostAsync(url.PathAndQuery + "?name=notes.txt", new StringContent("notes"));
+        Assert.Equal(HttpStatusCode.OK, raw.StatusCode);
+
+        var sent = (await Tool(token, "send_message", new { sessionId = session["id"]!.GetValue<Guid>(), text = "", attachments = new[] { new { attachmentId } } }))!;
+        Assert.Equal("screen.png", Assert.Single(sent["attachments"]!.AsArray())!["name"]!.GetValue<string>());
+
+        // A forged or altered link gets nowhere, and a link expires.
+        var tampered = url.PathAndQuery[..^2] + (url.PathAndQuery[^2] == 'A' ? "B" : "A") + url.PathAndQuery[^1];
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsync(tampered, new StringContent("x"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsync("/api/attachments/upload/nonsense", new StringContent("x"))).StatusCode);
+        _factory.Clock.Advance(UploadLinks.Lifetime + TimeSpan.FromMinutes(1));
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsync(url.PathAndQuery, new StringContent("x"))).StatusCode);
     }
 }

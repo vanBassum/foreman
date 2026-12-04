@@ -77,7 +77,14 @@ public sealed record SessionDto(
     int? ContextWindow = null,
     Guid? GoalId = null);
 
-public sealed record MessageDto(long Id, ActorDto Author, string Text, IReadOnlyList<string> Steps, DateTime CreatedAt);
+/// <param name="Attachments">The files that went with it; left out when none did.</param>
+public sealed record MessageDto(
+    long Id,
+    ActorDto Author,
+    string Text,
+    IReadOnlyList<string> Steps,
+    DateTime CreatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<AttachmentDto>? Attachments = null);
 
 public sealed record SessionDetailDto(SessionDto Session, IReadOnlyList<MessageDto> Messages);
 
@@ -377,7 +384,8 @@ public sealed partial class WorkspaceService(
         if (after is { } a) query = query.Where(m => m.Id > a);
         var messages = await query.OrderBy(m => m.Id).Take(MessagesPageSize).ToListAsync(ct);
         var names = await UserNames(messages.Where(m => m.AuthorUserId != null).Select(m => m.AuthorUserId!.Value), ct);
-        return messages.Select(m => ToDto(m, names)).ToList();
+        var attachments = await AttachmentsOf(messages.Where(m => m.AuthorKind != ActorKind.Agent).Select(m => m.Id).ToList(), ct);
+        return messages.Select(m => ToDto(m, names, attachments.GetValueOrDefault(m.Id))).ToList();
     }
 
     /* ------------------------------- projects ------------------------------- */
@@ -669,8 +677,9 @@ public sealed partial class WorkspaceService(
     /// </summary>
     /// <param name="workerId">The worker that must do it; null for whichever comes first of the user's own and those lent to the project.</param>
     /// <param name="goalId">A goal of the project the session works towards; null for none.</param>
+    /// <param name="attachmentIds">The user's uploads to this project that go with the message; with any, the text may be empty.</param>
     public async Task<SessionDto> StartSession(Acting acting, Guid projectId, Guid? workerId, string? title, string? message, CancellationToken ct,
-        Guid? goalId = null)
+        Guid? goalId = null, IReadOnlyCollection<Guid>? attachmentIds = null)
     {
         if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct))
             throw WorkspaceException.NotFound("project");
@@ -681,14 +690,15 @@ public sealed partial class WorkspaceService(
         if (goalId is { } g && !await db.Goals.AnyAsync(x => x.Id == g && x.ProjectId == projectId, ct))
             throw WorkspaceException.NotFound("goal");
 
-        var text = ValidMessage(message);
+        var attachments = await PendingAttachments(acting, projectId, attachmentIds, ct);
+        var text = ValidMessage(message, attachments.Count > 0);
         var now = Now;
         var session = new AgentSession
         {
             Id = Guid.CreateVersion7(),
             ProjectId = projectId,
             WorkerId = workerId,
-            Title = ValidTitle(title) ?? DeriveTitle(text),
+            Title = ValidTitle(title) ?? DeriveTitle(text.Length > 0 ? text : attachments[0].Name),
             Status = AgentSessionStatus.Queued,
             StartedByUserId = acting.UserId,
             StartedByClient = acting.Client,
@@ -696,7 +706,9 @@ public sealed partial class WorkspaceService(
             UpdatedAt = now,
             GoalId = goalId,
         };
-        session.Messages.Add(NewMessage(acting, text, now));
+        var first = NewMessage(acting, text, now);
+        session.Messages.Add(first);
+        Attach(attachments, session.Id, first);
         db.AgentSessions.Add(session);
         await db.SaveChangesAsync(ct);
         return await GetSession(acting, session.Id, ct);
@@ -706,17 +718,20 @@ public sealed partial class WorkspaceService(
     /// Adds a message from the person or their AI. A session that had stopped
     /// (idle or failed) is queued again, for a worker to go on with it.
     /// </summary>
-    public async Task<MessageDto> Send(Acting acting, Guid sessionId, string? text, CancellationToken ct)
+    /// <param name="attachmentIds">The user's uploads to the session's project that go with it; with any, the text may be empty.</param>
+    public async Task<MessageDto> Send(Acting acting, Guid sessionId, string? text, CancellationToken ct, IReadOnlyCollection<Guid>? attachmentIds = null)
     {
         var session = await FindSession(acting, sessionId, ct);
-        var message = NewMessage(acting, ValidMessage(text), Now);
+        var attachments = await PendingAttachments(acting, session.ProjectId, attachmentIds, ct);
+        var message = NewMessage(acting, ValidMessage(text, attachments.Count > 0), Now);
         message.SessionId = session.Id;
+        Attach(attachments, session.Id, message);
         db.SessionMessages.Add(message);
         if (session.Status is AgentSessionStatus.Idle or AgentSessionStatus.Failed)
             session.Status = AgentSessionStatus.Queued;
         session.UpdatedAt = message.CreatedAt;
         await db.SaveChangesAsync(ct);
-        return ToDto(message, await UserNames([acting.UserId], ct));
+        return ToDto(message, await UserNames([acting.UserId], ct), attachments.Count > 0 ? attachments.Select(Attachments.ToDto).ToList() : null);
     }
 
     /// <summary>
@@ -765,10 +780,11 @@ public sealed partial class WorkspaceService(
         CreatedAt = at,
     };
 
-    private static string ValidMessage(string? raw)
+    /// <param name="attached">Files go with it: they may say it all.</param>
+    private static string ValidMessage(string? raw, bool attached = false)
     {
         var text = raw?.Trim() ?? "";
-        if (text.Length == 0) throw WorkspaceException.Invalid("message_required");
+        if (text.Length == 0 && !attached) throw WorkspaceException.Invalid("message_required");
         if (text.Length > SessionMessage.TextMaxLength) throw WorkspaceException.Invalid("message_too_long");
         return text;
     }
@@ -823,12 +839,13 @@ public sealed partial class WorkspaceService(
         s.ContextWindow,
         s.GoalId);
 
-    private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names) => new(
+    private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names, IReadOnlyList<AttachmentDto>? attachments = null) => new(
         m.Id,
         m.AuthorKind == ActorKind.Agent
             ? new ActorDto(ActorKind.Agent, Name: m.AuthorName ?? "Agent")
             : Person(m.AuthorUserId ?? Guid.Empty, m.AuthorKind == ActorKind.Ai ? m.AuthorName ?? "AI" : null, names),
         m.Text,
         m.Steps,
-        m.CreatedAt);
+        m.CreatedAt,
+        attachments is { Count: > 0 } ? attachments : null);
 }

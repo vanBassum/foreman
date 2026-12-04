@@ -244,6 +244,9 @@ public sealed class SessionMessage
     /// <summary>What the agent did along the way, one line each.</summary>
     public List<string> Steps { get; set; } = [];
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>The files that went with it.</summary>
+    public List<Attachment> Attachments { get; set; } = [];
 }
 
 public enum GoalStatus
@@ -279,4 +282,51 @@ public sealed class Goal
 
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// A file someone attached to a message: an image to look at, a log, a PDF.
+/// It is uploaded first, to a project, and stays the uploader's alone until
+/// it goes with a message (<see cref="MessageId"/>); from then on everyone in
+/// the project sees it, and the worker that runs the session gets it. Its
+/// bytes are in <see cref="AttachmentContent"/>, so a list never loads them.
+/// </summary>
+public sealed class Attachment
+{
+    public const int NameMaxLength = 120;
+    public const int ContentTypeMaxLength = 100;
+
+    public Guid Id { get; set; }
+    public Guid ProjectId { get; set; }
+
+    /// <summary>Who uploaded it, themselves or through an AI (<see cref="UploadedByClient"/>).</summary>
+    public Guid UploadedByUserId { get; set; }
+    public string? UploadedByClient { get; set; }
+
+    /// <summary>The session and message it went with; null while it waits to be sent.</summary>
+    public Guid? SessionId { get; set; }
+    public long? MessageId { get; set; }
+
+    /// <summary>Its place among the message's files, as they were given.</summary>
+    public int Position { get; set; }
+
+    /// <summary>A safe file name: no folders, no characters a file system refuses (see Attachments.SafeName).</summary>
+    public required string Name { get; set; }
+
+    /// <summary>For an image, what its bytes are (sniffed), never only what the uploader said.</summary>
+    public required string ContentType { get; set; }
+    public long Size { get; set; }
+
+    /// <summary>A PNG, JPEG, GIF or WebP by its bytes: shown inline, and read as an image by the agent.</summary>
+    public bool IsImage { get; set; }
+
+    /// <summary>SHA-256 of the bytes, which the worker checks what it downloaded against.</summary>
+    public required byte[] Sha256 { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public sealed class AttachmentContent
+{
+    public Guid AttachmentId { get; set; }
+    public required byte[] Data { get; set; }
 }

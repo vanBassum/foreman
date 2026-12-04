@@ -10,8 +10,11 @@ public sealed record MemberInput(string? Email);
 /// <summary>Without a name, the last part of the URL.</summary>
 public sealed record RepositoryInput(string? Name, string? Url);
 
-/// <summary>Without a worker, whichever of the user's workers comes first. Without a goal, none.</summary>
-public sealed record StartSessionInput(Guid ProjectId, Guid? WorkerId, string? Title, string? Message, Guid? GoalId = null);
+/// <summary>
+/// Without a worker, whichever of the user's workers comes first. Without a goal, none.
+/// <see cref="AttachmentIds"/>: uploads to the project (POST /api/projects/{id}/attachments) that go with the message.
+/// </summary>
+public sealed record StartSessionInput(Guid ProjectId, Guid? WorkerId, string? Title, string? Message, Guid? GoalId = null, Guid[]? AttachmentIds = null);
 
 /// <summary>Null: unlinked from its goal.</summary>
 public sealed record SessionGoalInput(Guid? GoalId);
@@ -19,7 +22,8 @@ public sealed record SessionGoalInput(Guid? GoalId);
 /// <summary>On a change, null leaves a field as it is; an empty description clears it.</summary>
 public sealed record GoalInput(string? Title, string? Description, GoalStatus? Status);
 
-public sealed record SendInput(string? Text);
+/// <summary><see cref="AttachmentIds"/>: uploads to the session's project that go with it; with any, the text may be empty.</summary>
+public sealed record SendInput(string? Text, Guid[]? AttachmentIds = null);
 
 /// <summary>Approve for an approval, Answer for a question.</summary>
 public sealed record AnswerInput(bool? Approve, string? Answer);
@@ -106,7 +110,7 @@ public static class WorkspaceEndpoints
             .WithName("Repository_Delete");
 
         group.MapPost("/sessions", async (StartSessionInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
-                Results.Ok(await ws.StartSession(Acting.From(http.User), input.ProjectId, input.WorkerId, input.Title, input.Message, ct, input.GoalId)))
+                Results.Ok(await ws.StartSession(Acting.From(http.User), input.ProjectId, input.WorkerId, input.Title, input.Message, ct, input.GoalId, input.AttachmentIds)))
             .WithName("Session_Start")
             .Produces<SessionDto>();
 
@@ -143,7 +147,7 @@ public static class WorkspaceEndpoints
             .Produces<List<MessageDto>>();
 
         group.MapPost("/sessions/{id:guid}/messages", async (Guid id, SendInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
-                Results.Ok(await ws.Send(Acting.From(http.User), id, input.Text, ct)))
+                Results.Ok(await ws.Send(Acting.From(http.User), id, input.Text, ct, input.AttachmentIds)))
             .WithName("Session_Send")
             .Produces<MessageDto>();
 
