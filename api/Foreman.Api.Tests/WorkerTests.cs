@@ -1,0 +1,216 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using Foreman.Api.Data;
+using Foreman.Api.Workers;
+using Foreman.Api.Workspace;
+
+namespace Foreman.Api.Tests;
+
+/// <summary>A daemon: pairing with its owner, then taking sessions up and working on them.</summary>
+public sealed class WorkerTests : IDisposable
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
+
+    private readonly ForemanApiFactory _factory = new();
+    private readonly HttpClient _client;
+
+    public WorkerTests() => _client = _factory.CreateClient();
+
+    public void Dispose() => _factory.Dispose();
+
+    /* ------------------------------- helpers ------------------------------ */
+
+    private async Task<string> SignIn(string email = "ann@example.com") =>
+        await _factory.SignIn(await _factory.CreateUser(email));
+
+    private Task<HttpResponseMessage> Ui(HttpMethod method, string path, string cookie, object? json = null) =>
+        _client.SendAsync(_factory.Request(method, path, cookie, json: json));
+
+    /// <summary>As the daemon calls: a bearer token or none, no cookie, no CSRF header.</summary>
+    private Task<HttpResponseMessage> Daemon(string path, string? token, object json)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(json) };
+        if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return _client.SendAsync(request);
+    }
+
+    private static async Task<T> Read<T>(HttpResponseMessage response)
+    {
+        Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
+        return (await response.Content.ReadFromJsonAsync<T>(Json))!;
+    }
+
+    private static async Task<string?> PairingError(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonObject>())!["error"]!.GetValue<string>();
+    }
+
+    /// <summary>The whole pairing as daemon and user go through it; returns the daemon's token.</summary>
+    private async Task<string> Pair(string cookie, string name = "dev-01")
+    {
+        var start = await Read<PairingStartDto>(await Daemon("/api/worker/pair", null, new { name }));
+        Assert.Equal($"{ForemanApiFactory.Origin}/pair?code={start.UserCode}", start.VerificationUriComplete);
+        Assert.Equal("authorization_pending", await PairingError(await Daemon("/api/worker/pair/token", null, new { deviceCode = start.DeviceCode })));
+
+        var info = await Read<PairingInfoDto>(await Ui(HttpMethod.Get, $"/api/workers/pairing/{start.UserCode.ToLowerInvariant()}", cookie));
+        Assert.Equal(name, info.WorkerName);
+        Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Post, $"/api/workers/pairing/{start.UserCode}/allow", cookie, new { })).StatusCode);
+
+        var token = await Read<PairingTokenDto>(await Daemon("/api/worker/pair/token", null, new { deviceCode = start.DeviceCode }));
+        Assert.Equal(name, token.WorkerName);
+        // Once only.
+        Assert.Equal("expired_token", await PairingError(await Daemon("/api/worker/pair/token", null, new { deviceCode = start.DeviceCode })));
+        return token.Token;
+    }
+
+    private async Task<PollResultDto> Poll(string token, params Guid[] running) =>
+        await Read<PollResultDto>(await Daemon("/api/worker/poll", token, new { capacity = 2, running }));
+
+    private async Task<(ProjectDto Project, SessionDto Session)> StartSession(string cookie, string message = "Add a health check.")
+    {
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", cookie, new { name = "Foreman" }));
+        await Read<RepositoryDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/repositories", cookie, new { url = "https://example.com/me/api.git" }));
+        await Read<RepositoryDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/repositories", cookie, new { url = "https://example.com/me/ui.git" }));
+        var session = await Read<SessionDto>(await Ui(HttpMethod.Post, "/api/sessions", cookie, new { projectId = project.Id, message }));
+        return (project, session);
+    }
+
+    /* -------------------------------- tests ------------------------------- */
+
+    [Fact]
+    public async Task A_paired_worker_shows_online_for_its_owner_only()
+    {
+        var ann = await SignIn("ann@example.com");
+        var token = await Pair(ann);
+
+        var poll = await Poll(token);
+        Assert.Equal("dev-01", poll.WorkerName);
+        Assert.Empty(poll.Jobs);
+
+        var workspace = await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann));
+        var worker = Assert.Single(workspace.Workers);
+        Assert.True(worker.Online);
+
+        var bob = await SignIn("bob@example.com");
+        Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", bob))).Workers);
+
+        _factory.Clock.Advance(WorkspaceService.OnlineWindow + TimeSpan.FromSeconds(1));
+        Assert.False((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Workers.Single().Online);
+    }
+
+    [Fact]
+    public async Task A_denied_or_late_pairing_gets_no_token()
+    {
+        var ann = await SignIn();
+        var denied = await Read<PairingStartDto>(await Daemon("/api/worker/pair", null, new { name = "x" }));
+        Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Post, $"/api/workers/pairing/{denied.UserCode}/deny", ann)).StatusCode);
+        Assert.Equal("access_denied", await PairingError(await Daemon("/api/worker/pair/token", null, new { deviceCode = denied.DeviceCode })));
+
+        var late = await Read<PairingStartDto>(await Daemon("/api/worker/pair", null, new { name = "x" }));
+        _factory.Clock.Advance(WorkerService.PairingLifetime + TimeSpan.FromSeconds(1));
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Post, $"/api/workers/pairing/{late.UserCode}/allow", ann, new { })).StatusCode);
+        Assert.Equal("expired_token", await PairingError(await Daemon("/api/worker/pair/token", null, new { deviceCode = late.DeviceCode })));
+    }
+
+    [Fact]
+    public async Task A_worker_token_opens_only_the_daemon_api_and_dies_with_the_worker()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/workspace");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(request)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Daemon("/api/worker/poll", null, new { capacity = 1 })).StatusCode);
+
+        var worker = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Workers.Single();
+        Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Delete, $"/api/workers/{worker.Id}", ann)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Daemon("/api/worker/poll", token, new { capacity = 1 })).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_worker_takes_a_session_up_and_the_conversation_goes_back_and_forth()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var (_, session) = await StartSession(ann);
+
+        var job = Assert.Single((await Poll(token)).Jobs);
+        Assert.Equal(session.Id, job.SessionId);
+        Assert.Equal(["api", "ui"], job.Repositories.Select(r => r.Name));
+        Assert.Null(job.Checkout);
+        Assert.Equal("Add a health check.", Assert.Single(job.Messages).Text);
+        Assert.Equal("ann@example.com", job.Messages[0].From);
+
+        await Read<CheckoutDto>(await Daemon($"/api/worker/sessions/{session.Id}/checkout", token, new { path = "/work/foreman/s1", branch = "foreman/s1" }));
+        await Read<AgentMessageResultDto>(await Daemon($"/api/worker/sessions/{session.Id}/messages", token, new { text = "Done.", steps = new[] { "Edit api/Program.cs" } }));
+
+        // Running: the worker does not get it twice; a new message waits for the turn to end.
+        Assert.Empty((await Poll(token, session.Id)).Jobs);
+        await Read<MessageDto>(await Ui(HttpMethod.Post, $"/api/sessions/{session.Id}/messages", ann, new { text = "And a test." }));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Daemon($"/api/worker/sessions/{session.Id}/finish", token,
+            new { handledThrough = job.Messages[^1].Id, agentSessionId = "claude-123", failed = false })).StatusCode);
+
+        var next = Assert.Single((await Poll(token)).Jobs);
+        Assert.Equal("claude-123", next.AgentSessionId);
+        Assert.Equal("/work/foreman/s1", next.Checkout?.Path);
+        Assert.Equal("And a test.", Assert.Single(next.Messages).Text);
+
+        await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new { handledThrough = next.Messages[^1].Id, failed = false });
+        var workspace = await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann));
+        Assert.Equal(AgentSessionStatus.Idle, workspace.Sessions.Single().Status);
+        Assert.Equal("foreman/s1", workspace.Checkouts.Single().Branch);
+
+        var messages = await Read<List<MessageDto>>(await Ui(HttpMethod.Get, $"/api/sessions/{session.Id}/messages", ann));
+        var agent = messages.Single(m => m.Author.Kind == ActorKind.Agent);
+        Assert.Equal(["Edit api/Program.cs"], agent.Steps);
+        Assert.Equal(WorkerService.AgentName, agent.Author.Name);
+    }
+
+    [Fact]
+    public async Task A_session_the_daemon_lost_on_a_restart_is_taken_up_again()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var (_, session) = await StartSession(ann);
+        Assert.Single((await Poll(token)).Jobs);
+
+        // The daemon restarted: it runs nothing.
+        Assert.Equal(session.Id, Assert.Single((await Poll(token)).Jobs).SessionId);
+    }
+
+    [Fact]
+    public async Task A_worker_gets_only_its_owners_sessions_and_a_failure_shows()
+    {
+        var ann = await SignIn("ann@example.com");
+        var bob = await SignIn("bob@example.com");
+        var bobsWorker = await Pair(bob, "bobs");
+        var annsWorker = await Pair(ann, "anns");
+        var (_, session) = await StartSession(ann);
+
+        Assert.Empty((await Poll(bobsWorker)).Jobs);
+        Assert.Equal(HttpStatusCode.Conflict, (await Daemon($"/api/worker/sessions/{session.Id}/messages", bobsWorker, new { text = "Hi" })).StatusCode);
+
+        var job = Assert.Single((await Poll(annsWorker)).Jobs);
+        await Daemon($"/api/worker/sessions/{session.Id}/finish", annsWorker, new { handledThrough = job.Messages[^1].Id, failed = true, error = "claude: command not found" });
+
+        var workspace = await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann));
+        Assert.Equal(AgentSessionStatus.Failed, workspace.Sessions.Single().Status);
+        var messages = await Read<List<MessageDto>>(await Ui(HttpMethod.Get, $"/api/sessions/{session.Id}/messages", ann));
+        Assert.Equal("claude: command not found", messages[^1].Text);
+
+        // Writing again queues it for the same worker.
+        await Ui(HttpMethod.Post, $"/api/sessions/{session.Id}/messages", ann, new { text = "Try again." });
+        Assert.Empty((await Poll(bobsWorker)).Jobs);
+        Assert.Single((await Poll(annsWorker)).Jobs);
+    }
+}

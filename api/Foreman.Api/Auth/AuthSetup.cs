@@ -31,6 +31,10 @@ public static class AuthSetup
                 "Auth:PublicOrigin must be scheme://host[:port] without a path (https outside Development).")
             .Validate(s => s.SessionIdleTimeout > TimeSpan.Zero && s.SessionAbsoluteLifetime >= s.SessionIdleTimeout,
                 "Auth:SessionIdleTimeout must be positive and not exceed Auth:SessionAbsoluteLifetime.")
+            .Validate(s => !s.DevLogin.Enabled || env.IsDevelopment(),
+                "Auth:DevLogin:Enabled signs anyone in without a password: it is allowed only in Development.")
+            .Validate(s => !s.DevLogin.Enabled || EmailAddress.IsValid(s.DevLogin.Email),
+                "Auth:DevLogin:Email must be a bare e-mail address.")
             .ValidateOnStart();
 
         services.AddHttpContextAccessor();

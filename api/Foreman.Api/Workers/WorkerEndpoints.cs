@@ -1,0 +1,157 @@
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Options;
+using Foreman.Api.Auth;
+using Foreman.Api.Security;
+using Foreman.Api.Workspace;
+
+namespace Foreman.Api.Workers;
+
+public sealed record PairingStartInput(string? Name);
+
+public sealed record PairingTokenInput(string? DeviceCode);
+
+public sealed record PairingAllowInput(string? Name);
+
+public sealed record PollInput(int Capacity, Guid[]? Running);
+
+public sealed record CheckoutInput(string? Path, string? Branch);
+
+public sealed record AgentMessageInput(string? Text, string[]? Steps);
+
+public sealed record AgentMessageResultDto(long Id);
+
+public sealed record FinishInput(long HandledThrough, string? AgentSessionId, bool Failed, string? Error);
+
+/// <summary>An RFC 8628 style error for the daemon's pairing poll.</summary>
+public sealed record PairingErrorDto([property: JsonPropertyName("error")] string Error);
+
+/// <summary>
+/// The daemon's API. Pairing (<see cref="PairingPath"/>) is open: the daemon has
+/// no token yet; the user allows it on /pair in the UI, signed in as always.
+/// Everything else under <see cref="DaemonPath"/> takes only a worker token.
+/// Both take no cookie, so they are exempt from the CSRF check.
+/// </summary>
+public static class WorkerEndpoints
+{
+    public const string DaemonPath = "/api/worker";
+    public const string PairingPath = "/api/worker/pair";
+
+    public static IServiceCollection AddForemanWorkers(this IServiceCollection services)
+    {
+        services.AddAuthentication()
+            .AddScheme<AuthenticationSchemeOptions, WorkerTokenHandler>(WorkerTokenHandler.SchemeName, _ => { });
+        services.AddAuthorizationBuilder()
+            .AddPolicy(WorkerTokenHandler.Policy, p => p.AddAuthenticationSchemes(WorkerTokenHandler.SchemeName).RequireAuthenticatedUser());
+        services.AddScoped<WorkerService>();
+        return services;
+    }
+
+    private static readonly Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> Refusals =
+        async (context, next) =>
+        {
+            try
+            {
+                return await next(context);
+            }
+            catch (WorkspaceException e)
+            {
+                return Results.Problem(statusCode: e.Status, title: e.Code);
+            }
+        };
+
+    public static IEndpointRouteBuilder MapWorkerEndpoints(this IEndpointRouteBuilder app)
+    {
+        /* ---------------- pairing: the daemon, without a token ---------------- */
+
+        var pairing = app.MapGroup(PairingPath).WithTags("Worker pairing").AllowAnonymous();
+
+        pairing.MapPost("/", async (PairingStartInput input, WorkerService workers, IOptions<AuthSettings> settings, CancellationToken ct) =>
+                Results.Ok(await workers.StartPairing(input.Name, settings.Value.PublicOrigin, ct)))
+            .WithName("WorkerPairing_Start")
+            // Starting is limited like signing in; the poll that follows every few
+            // seconds is not: it needs the 256-bit device code to mean anything.
+            .RequireRateLimiting(RateLimiting.AuthPolicy)
+            .Produces<PairingStartDto>();
+
+        pairing.MapPost("/token", async (PairingTokenInput input, WorkerService workers, CancellationToken ct) =>
+            {
+                try
+                {
+                    return Results.Ok(await workers.PollPairing(input.DeviceCode, ct));
+                }
+                catch (WorkspaceException e)
+                {
+                    return Results.Json(new PairingErrorDto(e.Code), statusCode: StatusCodes.Status400BadRequest);
+                }
+            })
+            .WithName("WorkerPairing_Token")
+            .Produces<PairingTokenDto>()
+            .Produces<PairingErrorDto>(StatusCodes.Status400BadRequest);
+
+        /* ------------- pairing and workers: the user, in the UI --------------- */
+
+        var ui = app.MapGroup("/api/workers").WithTags("Workers").RequireAuthorization().AddEndpointFilter(Refusals);
+
+        ui.MapGet("/pairing/{code}", async (string code, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(await workers.GetPairing(code, ct)))
+            .WithName("WorkerPairing_Get")
+            .Produces<PairingInfoDto>();
+
+        ui.MapPost("/pairing/{code}/allow", async (string code, PairingAllowInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+            {
+                await workers.Allow(Acting.From(http.User), code, input.Name, ct);
+                return Results.NoContent();
+            })
+            .WithName("WorkerPairing_Allow");
+
+        ui.MapPost("/pairing/{code}/deny", async (string code, WorkerService workers, CancellationToken ct) =>
+            {
+                await workers.Deny(code, ct);
+                return Results.NoContent();
+            })
+            .WithName("WorkerPairing_Deny");
+
+        ui.MapPut("/{id:guid}", async (Guid id, PairingAllowInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+            {
+                await ws.RenameWorker(Acting.From(http.User), id, input.Name, ct);
+                return Results.NoContent();
+            })
+            .WithName("Worker_Rename");
+
+        ui.MapDelete("/{id:guid}", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+            {
+                await ws.DeleteWorker(Acting.From(http.User), id, ct);
+                return Results.NoContent();
+            })
+            .WithName("Worker_Delete");
+
+        /* ---------------------- the daemon, with its token --------------------- */
+
+        var daemon = app.MapGroup(DaemonPath).WithTags("Worker").RequireAuthorization(WorkerTokenHandler.Policy).AddEndpointFilter(Refusals);
+
+        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(await workers.Poll(WorkerTokenHandler.GetWorkerId(http.User), input.Capacity, input.Running ?? [], ct)))
+            .WithName("Worker_Poll")
+            .Produces<PollResultDto>();
+
+        daemon.MapPost("/sessions/{id:guid}/checkout", async (Guid id, CheckoutInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(await workers.ReportCheckout(WorkerTokenHandler.GetWorkerId(http.User), id, input.Path, input.Branch, ct)))
+            .WithName("Worker_ReportCheckout")
+            .Produces<CheckoutDto>();
+
+        daemon.MapPost("/sessions/{id:guid}/messages", async (Guid id, AgentMessageInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(new AgentMessageResultDto(await workers.AddAgentMessage(WorkerTokenHandler.GetWorkerId(http.User), id, input.Text, input.Steps, ct))))
+            .WithName("Worker_AddMessage")
+            .Produces<AgentMessageResultDto>();
+
+        daemon.MapPost("/sessions/{id:guid}/finish", async (Guid id, FinishInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+            {
+                await workers.Finish(WorkerTokenHandler.GetWorkerId(http.User), id, input.HandledThrough, input.AgentSessionId, input.Failed, input.Error, ct);
+                return Results.NoContent();
+            })
+            .WithName("Worker_Finish");
+
+        return app;
+    }
+}

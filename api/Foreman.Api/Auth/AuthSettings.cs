@@ -26,6 +26,19 @@ public sealed class AuthSettings
 
     public OidcSettings Oidc { get; set; } = new();
 
+    public DevLoginSettings DevLogin { get; set; } = new();
+
+    /// <summary>
+    /// Local development only: sign in as a fixed test user without a provider
+    /// (see <see cref="Auth.DevLogin"/>). Startup fails when enabled outside Development.
+    /// </summary>
+    public sealed class DevLoginSettings
+    {
+        public bool Enabled { get; set; }
+        public string Email { get; set; } = "dev@foreman.localhost";
+        public string DisplayName { get; set; } = "Dev User";
+    }
+
     /// <summary>
     /// The OpenID Connect provider that signs people in (Authentik). It decides
     /// who may open Foreman at all; Foreman decides what they may do in it.

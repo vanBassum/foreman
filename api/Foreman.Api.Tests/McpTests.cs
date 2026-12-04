@@ -237,6 +237,43 @@ public class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task An_ai_starts_a_session_on_behalf_of_the_user()
+    {
+        var p = await Join("ann@example.com");
+        var created = await _client.SendAsync(_factory.Request(HttpMethod.Post, "/api/projects", p.Cookie, json: new { name = "SourFace" }));
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var token = await Connect(p);
+
+        var response = await McpPost(token, "tools/call", new
+        {
+            name = "start_session",
+            arguments = new { project = "sourface", message = "Make the world generator deterministic." },
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.DoesNotContain("\"isError\":true", await response.Content.ReadAsStringAsync());
+
+        var workspace = await (await _client.SendAsync(_factory.Request(HttpMethod.Get, "/api/workspace", p.Cookie)))
+            .Content.ReadFromJsonAsync<Foreman.Api.Workspace.WorkspaceDto>(Json);
+        var session = Assert.Single(workspace!.Sessions);
+        Assert.Equal(new Foreman.Api.Workspace.ActorDto(ActorKind.Ai, Client: "Claude", OnBehalfOf: "ann@example.com"), session.StartedBy);
+
+        var unknown = await McpPost(token, "tools/call", new
+        {
+            name = "start_session",
+            arguments = new { project = "nope", message = "Go." },
+        });
+        var body = await unknown.Content.ReadAsStringAsync();
+        Assert.Contains("\"isError\":true", body);
+        Assert.Contains("project_not_found", body);
+
+        // Another user's project, by name, is not there for this AI.
+        var bob = await Join("bob@example.com");
+        await _client.SendAsync(_factory.Request(HttpMethod.Post, "/api/projects", bob.Cookie, json: new { name = "Bobs" }));
+        var others = await McpPost(token, "tools/call", new { name = "list_sessions", arguments = new { project = "Bobs" } });
+        Assert.Contains("project_not_found", await others.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task A_token_lasts_as_configured()
     {
         var p = await Join("ann@example.com");

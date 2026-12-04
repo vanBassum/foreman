@@ -1,0 +1,132 @@
+using System.Collections.Concurrent;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Options;
+using Foreman.Api.Auth;
+
+namespace Foreman.Api.Forwarding;
+
+/// <summary>Section "Forwarding": where the apps on workers are reached.</summary>
+public sealed class ForwardingSettings
+{
+    /// <summary>
+    /// The origin the app addresses hang under: an app is at
+    /// scheme://{port}-{worker}.{host}. Empty: Auth:PublicOrigin, which needs a
+    /// wildcard DNS record and certificate for *.{host}.
+    /// </summary>
+    public string BaseUrl { get; set; } = "";
+}
+
+/// <summary>An app on a worker: what listens on localhost:Port there.</summary>
+public sealed record AppAddress(Guid WorkerId, int Port)
+{
+    public string Label => $"{Port}-{WorkerId:N}";
+}
+
+/// <summary>
+/// Apps on workers, reached through Foreman on a host of their own:
+/// "5173-{worker}.foreman.example.nl" is localhost:5173 on that worker. Their
+/// own host, not a path under Foreman: an app is code an agent wrote, and on
+/// Foreman's origin its script could use the user's Foreman session.
+/// </summary>
+public sealed partial class Forwarding(
+    IOptions<ForwardingSettings> settings,
+    IOptions<AuthSettings> auth,
+    IDataProtectionProvider protection,
+    TimeProvider clock)
+{
+    public static readonly TimeSpan TicketLifetime = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan AccessLifetime = TimeSpan.FromHours(12);
+    public const string SignInPath = "/__foreman/sign-in";
+
+    private readonly Uri _base = new(settings.Value.BaseUrl is { Length: > 0 } url ? url : auth.Value.PublicOrigin);
+    private readonly ITimeLimitedDataProtector _protector = protection.CreateProtector("Foreman.Forwarding.v1").ToTimeLimitedDataProtector();
+    private readonly ConcurrentDictionary<string, Ticket> _tickets = new();
+    private readonly ConcurrentDictionary<Guid, TunnelMux> _tunnels = new();
+
+    private sealed record Ticket(Guid UserId, AppAddress App, string Path, DateTimeOffset Expires);
+
+    public bool Secure => _base.Scheme == Uri.UriSchemeHttps;
+
+    /// <summary>The access cookie: per app host, so one app never sees another's.</summary>
+    public string CookieName => Secure ? "__Host-foreman-app" : "foreman-app";
+
+    public string Origin(AppAddress app) => $"{_base.Scheme}://{app.Label}.{_base.Authority}";
+
+    /// <summary>The app a request's host names, or null for any other host.</summary>
+    public AppAddress? Parse(HostString host)
+    {
+        var value = host.Value?.ToLowerInvariant();
+        var suffix = "." + _base.Authority.ToLowerInvariant();
+        if (value is null || !value.EndsWith(suffix, StringComparison.Ordinal)) return null;
+        var match = LabelPattern().Match(value[..^suffix.Length]);
+        if (!match.Success) return null;
+        var port = int.Parse(match.Groups[1].Value);
+        return port is > 0 and <= 65535 ? new AppAddress(Guid.ParseExact(match.Groups[2].Value, "N"), port) : null;
+    }
+
+    [GeneratedRegex("^([0-9]{1,5})-([0-9a-f]{32})$")]
+    private static partial Regex LabelPattern();
+
+    /* ------------------------------- tickets ------------------------------ */
+
+    /// <summary>
+    /// One use, one minute: carries the signed-in user from Foreman's host to
+    /// the app's, where Foreman's own cookie does not go.
+    /// </summary>
+    public string NewTicket(Guid userId, AppAddress app, string path)
+    {
+        var now = clock.GetUtcNow();
+        foreach (var (key, old) in _tickets)
+            if (old.Expires < now) _tickets.TryRemove(key, out _);
+        var ticket = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        _tickets[ticket] = new Ticket(userId, app, path, now + TicketLifetime);
+        return ticket;
+    }
+
+    public (Guid UserId, string Path)? TakeTicket(string? ticket, AppAddress app)
+    {
+        if (ticket is null || !_tickets.TryRemove(ticket, out var found)) return null;
+        if (found.Expires < clock.GetUtcNow() || found.App != app) return null;
+        return (found.UserId, found.Path);
+    }
+
+    public string Protect(Guid userId, AppAddress app) =>
+        _protector.Protect($"{userId:N}|{app.Label}", clock.GetUtcNow() + AccessLifetime);
+
+    /// <summary>The user an access cookie is for, if it is valid and for this app.</summary>
+    public Guid? Unprotect(string? cookie, AppAddress app)
+    {
+        if (string.IsNullOrEmpty(cookie)) return null;
+        try
+        {
+            var parts = _protector.Unprotect(cookie).Split('|');
+            return parts.Length == 2 && parts[1] == app.Label && Guid.TryParseExact(parts[0], "N", out var user) ? user : null;
+        }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            return null;
+        }
+    }
+
+    /* ------------------------------- tunnels ------------------------------ */
+
+    public TunnelMux? Tunnel(Guid workerId) => _tunnels.TryGetValue(workerId, out var mux) && mux.IsOpen ? mux : null;
+
+    /// <summary>Holds a daemon's tunnel until it closes; a newer one from the same worker replaces it.</summary>
+    public async Task Serve(Guid workerId, WebSocket socket, CancellationToken ct)
+    {
+        var mux = new TunnelMux(socket);
+        _tunnels[workerId] = mux;
+        try
+        {
+            await mux.Run(ct);
+        }
+        finally
+        {
+            _tunnels.TryRemove(new KeyValuePair<Guid, TunnelMux>(workerId, mux));
+        }
+    }
+}

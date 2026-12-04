@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using Foreman.Api.Auth;
 using Foreman.Api.Mcp;
+using Foreman.Api.Workers;
 
 namespace Foreman.Api.Security;
 
@@ -17,10 +18,11 @@ namespace Foreman.Api.Security;
 /// </list>
 /// GET requests must therefore never change state.
 /// <para>
-/// Exempt: the MCP endpoint and the OAuth register and token endpoints. AI
-/// clients call them directly, not from a page; they never read the session
-/// cookie (MCP takes only a bearer token, the other two nobody), so a
-/// cross-site request has nothing to ride on.
+/// Exempt: the MCP endpoint and the OAuth register and token endpoints, and the
+/// daemon's API (/api/worker/…, not the UI's /api/workers). AI clients and
+/// daemons call them directly, not from a page; they never read the session
+/// cookie (they take only a bearer token, or none), so a cross-site request
+/// has nothing to ride on.
 /// </para>
 /// </summary>
 public sealed class CsrfProtectionMiddleware(RequestDelegate next, IOptions<AuthSettings> settings, ILogger<CsrfProtectionMiddleware> logger)
@@ -62,7 +64,8 @@ public sealed class CsrfProtectionMiddleware(RequestDelegate next, IOptions<Auth
     private static bool IsExempt(PathString path) =>
         path.StartsWithSegments(McpOAuthEndpoints.McpPath)
         || path.Equals(McpOAuthEndpoints.RegisterPath, StringComparison.OrdinalIgnoreCase)
-        || path.Equals(McpOAuthEndpoints.TokenPath, StringComparison.OrdinalIgnoreCase);
+        || path.Equals(McpOAuthEndpoints.TokenPath, StringComparison.OrdinalIgnoreCase)
+        || path.StartsWithSegments(WorkerEndpoints.DaemonPath);
 
     private static bool IsSafeMethod(string method) =>
         HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method) || HttpMethods.IsTrace(method);

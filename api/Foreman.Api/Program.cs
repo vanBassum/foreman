@@ -5,8 +5,11 @@ using Microsoft.EntityFrameworkCore;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
 using Foreman.Api.Endpoints;
+using Foreman.Api.Forwarding;
 using Foreman.Api.Mcp;
 using Foreman.Api.Security;
+using Foreman.Api.Workers;
+using Foreman.Api.Workspace;
 
 var builder = WebApplication.CreateBuilder(args);
 var config = builder.Configuration;
@@ -23,6 +26,9 @@ builder.Services.AddForemanForwardedHeaders(config);
 builder.Services.AddForemanRateLimiting();
 builder.Services.AddForemanAuth(config, builder.Environment);
 builder.Services.AddForemanMcp(config);
+builder.Services.AddScoped<WorkspaceService>();
+builder.Services.AddForemanWorkers();
+builder.Services.AddForemanForwarding(config);
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)));
 builder.Services.AddProblemDetails();
@@ -42,6 +48,9 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler();
     app.UseHsts();
 }
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+// Apps on workers have hosts of their own; their requests end here (see Forwarding).
+app.UseMiddleware<ForwardingMiddleware>();
 app.UseMiddleware<SecurityHeadersMiddleware>();
 app.UseRouting();
 app.UseRateLimiter();
@@ -57,6 +66,9 @@ if (app.Environment.IsDevelopment())
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous().ExcludeFromDescription();
 app.MapAuthEndpoints();
 app.MapUserEndpoints();
+app.MapWorkspaceEndpoints();
+app.MapWorkerEndpoints();
+app.MapForwardingEndpoints();
 app.MapForemanMcp();
 
 app.Run();

@@ -20,11 +20,15 @@ public static class AuthEndpoints
         var group = app.MapGroup("/api/auth").WithTags("Auth");
 
         // Starts the sign-in. A browser navigation, not a fetch: the
-        // response is a redirect to the provider (Authentik). Changes no state of ours.
-        group.MapGet("/login", async (string? returnUrl, HttpContext http, IAuthenticationSchemeProvider schemes) =>
+        // response is a redirect to the provider (Authentik). Changes no state of ours,
+        // except with the dev login (Development only), which signs in at once.
+        group.MapGet("/login", async (string? returnUrl, HttpContext http, IAuthenticationSchemeProvider schemes,
+                IOptions<AuthSettings> settings, IHostEnvironment env) =>
             {
                 var target = ReturnUrl.Sanitize(returnUrl);
                 if (http.User.Identity?.IsAuthenticated == true) return Results.Redirect(target);
+                if (DevLogin.IsActive(settings.Value, env))
+                    return await DevLogin.SignInAsync(http, settings.Value.DevLogin, target);
                 if (await schemes.GetSchemeAsync(AuthSetup.OidcScheme) is null)
                     return Results.Redirect("/login?error=login_unavailable");
 

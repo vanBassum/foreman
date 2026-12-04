@@ -1,0 +1,321 @@
+using System.Security.Cryptography;
+using Microsoft.EntityFrameworkCore;
+using Foreman.Api.Auth;
+using Foreman.Api.Data;
+using Foreman.Api.Mcp;
+using Foreman.Api.Workspace;
+
+namespace Foreman.Api.Workers;
+
+/* -------------------------------------------------------------------------- */
+/*  What the daemon sends and gets.                                           */
+/* -------------------------------------------------------------------------- */
+
+public sealed record PairingStartDto(
+    string DeviceCode,
+    string UserCode,
+    string VerificationUri,
+    string VerificationUriComplete,
+    int ExpiresIn,
+    int Interval);
+
+public sealed record PairingTokenDto(string Token, Guid WorkerId, string WorkerName);
+
+/// <summary>A pairing as the user sees it before allowing it.</summary>
+public sealed record PairingInfoDto(string UserCode, string WorkerName);
+
+/// <summary>A person's message the agent has not had yet. <see cref="From"/>: "Ann", or "ChatGPT for Ann".</summary>
+public sealed record JobMessageDto(long Id, string From, string Text);
+
+/// <summary>
+/// A session for the daemon to work on: the project's repositories, the
+/// working folder it has on this worker (null the first time), and the
+/// messages to pass on to the agent.
+/// </summary>
+public sealed record WorkerJobDto(
+    Guid SessionId,
+    string ProjectName,
+    IReadOnlyList<RepositoryDto> Repositories,
+    CheckoutDto? Checkout,
+    string? AgentSessionId,
+    IReadOnlyList<JobMessageDto> Messages);
+
+public sealed record PollResultDto(Guid WorkerId, string WorkerName, IReadOnlyList<WorkerJobDto> Jobs);
+
+/// <summary>
+/// Pairing daemons with their owner, and the daemon's side of a session: taking
+/// queued sessions up, writing the agent's messages, and finishing a turn.
+/// </summary>
+public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit)
+{
+    public static readonly TimeSpan PairingLifetime = TimeSpan.FromMinutes(10);
+    public const int PairingPollSeconds = 3;
+    public const string PairPath = "/pair";
+    public const string AgentName = "Claude Code";
+    public const int MaxCapacity = 8;
+    public const int MaxSteps = 200;
+    public const int StepMaxLength = 500;
+
+    // No vowels, no look-alikes: nothing to misread, no words (RFC 8628 §6.1).
+    private const string UserCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ";
+
+    private DateTime Now => clock.GetUtcNow().UtcDateTime;
+
+    /* -------------------------------- pairing ------------------------------- */
+
+    public async Task<PairingStartDto> StartPairing(string? name, string publicOrigin, CancellationToken ct)
+    {
+        await db.WorkerPairings.Where(p => p.ExpiresAt < Now).ExecuteDeleteAsync(ct);
+
+        var deviceCode = McpSecrets.Random();
+        string userCode;
+        do userCode = new string(RandomNumberGenerator.GetItems<char>(UserCodeAlphabet, WorkerPairing.UserCodeLength));
+        while (await db.WorkerPairings.AnyAsync(p => p.UserCode == userCode, ct));
+
+        db.WorkerPairings.Add(new WorkerPairing
+        {
+            DeviceCodeHash = McpSecrets.Hash(deviceCode),
+            UserCode = userCode,
+            WorkerName = WorkspaceService.ValidWorkerName(string.IsNullOrWhiteSpace(name) ? "worker" : name),
+            ExpiresAt = Now + PairingLifetime,
+        });
+        await db.SaveChangesAsync(ct);
+
+        var shown = $"{userCode[..4]}-{userCode[4..]}";
+        return new PairingStartDto(
+            deviceCode,
+            shown,
+            publicOrigin + PairPath,
+            $"{publicOrigin}{PairPath}?code={shown}",
+            (int)PairingLifetime.TotalSeconds,
+            PairingPollSeconds);
+    }
+
+    /// <summary>
+    /// The daemon asks whether it has been allowed yet. Once allowed it gets its
+    /// token, made only now so it is never stored, and the pairing is gone.
+    /// Error codes as in RFC 8628: authorization_pending, access_denied, expired_token.
+    /// </summary>
+    public async Task<PairingTokenDto> PollPairing(string? deviceCode, CancellationToken ct)
+    {
+        var hash = McpSecrets.Hash(deviceCode ?? "");
+        var pairing = await db.WorkerPairings.SingleOrDefaultAsync(p => p.DeviceCodeHash == hash, ct)
+            ?? throw WorkspaceException.Invalid("expired_token");
+
+        if (pairing.ExpiresAt < Now || pairing.Denied)
+        {
+            db.WorkerPairings.Remove(pairing);
+            await db.SaveChangesAsync(ct);
+            throw WorkspaceException.Invalid(pairing.Denied ? "access_denied" : "expired_token");
+        }
+        if (pairing.WorkerId is not { } workerId)
+            throw WorkspaceException.Invalid("authorization_pending");
+
+        var worker = await db.Workers.SingleAsync(w => w.Id == workerId, ct);
+        var token = WorkerTokenHandler.NewToken();
+        worker.TokenHash = McpSecrets.Hash(token);
+        db.WorkerPairings.Remove(pairing);
+        await db.SaveChangesAsync(ct);
+        return new PairingTokenDto(token, worker.Id, worker.Name);
+    }
+
+    public async Task<PairingInfoDto> GetPairing(string? userCode, CancellationToken ct)
+    {
+        var pairing = await FindOpenPairing(userCode, ct);
+        return new PairingInfoDto($"{pairing.UserCode[..4]}-{pairing.UserCode[4..]}", pairing.WorkerName);
+    }
+
+    /// <summary>The signed-in user allows the daemon: it becomes their worker.</summary>
+    public async Task Allow(Acting acting, string? userCode, string? name, CancellationToken ct)
+    {
+        var pairing = await FindOpenPairing(userCode, ct);
+        var worker = new Worker
+        {
+            Id = Guid.CreateVersion7(),
+            OwnerUserId = acting.UserId,
+            Name = string.IsNullOrWhiteSpace(name) ? pairing.WorkerName : WorkspaceService.ValidWorkerName(name),
+            CreatedAt = Now,
+            // A stand-in nobody knows, until the daemon fetches its real token.
+            TokenHash = McpSecrets.Hash(McpSecrets.Random()),
+        };
+        db.Workers.Add(worker);
+        pairing.WorkerId = worker.Id;
+        audit.Add(AuditTypes.WorkerPaired, acting.UserId, detail: $"worker={worker.Id} name={worker.Name}");
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task Deny(string? userCode, CancellationToken ct)
+    {
+        var pairing = await FindOpenPairing(userCode, ct);
+        pairing.Denied = true;
+        await db.SaveChangesAsync(ct);
+    }
+
+    private async Task<WorkerPairing> FindOpenPairing(string? raw, CancellationToken ct)
+    {
+        var code = new string((raw ?? "").Where(char.IsAsciiLetter).Select(char.ToUpperInvariant).ToArray());
+        var pairing = await db.WorkerPairings.SingleOrDefaultAsync(p => p.UserCode == code, ct);
+        if (pairing is null || pairing.ExpiresAt < Now || pairing.Denied || pairing.WorkerId is not null)
+            throw WorkspaceException.NotFound("pairing");
+        return pairing;
+    }
+
+    /* ------------------------------ the daemon ------------------------------ */
+
+    /// <summary>
+    /// The daemon's heartbeat. Sessions this worker had running that the daemon
+    /// no longer runs (it restarted) are queued again; then it takes up to
+    /// <paramref name="capacity"/> minus what it runs of its owner's queued
+    /// sessions: those meant for any worker, or for this one.
+    /// </summary>
+    public async Task<PollResultDto> Poll(Guid workerId, int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct)
+    {
+        var worker = await db.Workers.AsNoTracking().SingleAsync(w => w.Id == workerId, ct);
+        var now = Now;
+        var runningIds = running.ToList();
+
+        await db.AgentSessions
+            .Where(s => s.WorkerId == workerId && s.Status == AgentSessionStatus.Running && !runningIds.Contains(s.Id))
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, AgentSessionStatus.Queued), ct);
+
+        var free = Math.Clamp(capacity, 0, MaxCapacity) - running.Count;
+        var jobs = new List<WorkerJobDto>();
+        if (free <= 0) return new PollResultDto(worker.Id, worker.Name, jobs);
+
+        var queued = await db.AgentSessions
+            .Where(s => s.Status == AgentSessionStatus.Queued && (s.WorkerId == null || s.WorkerId == workerId)
+                && db.Projects.Any(p => p.Id == s.ProjectId && p.OwnerUserId == worker.OwnerUserId))
+            .Select(s => new { s.Id, s.UpdatedAt })
+            .ToListAsync(ct);
+
+        foreach (var candidate in queued.OrderBy(s => s.UpdatedAt).Take(free))
+        {
+            // Another worker of the same owner may take it at the same moment: only one wins.
+            var taken = await db.AgentSessions
+                .Where(s => s.Id == candidate.Id && s.Status == AgentSessionStatus.Queued && (s.WorkerId == null || s.WorkerId == workerId))
+                .ExecuteUpdateAsync(u => u
+                    .SetProperty(s => s.Status, AgentSessionStatus.Running)
+                    .SetProperty(s => s.WorkerId, workerId)
+                    .SetProperty(s => s.UpdatedAt, now), ct);
+            if (taken == 1) jobs.Add(await Job(candidate.Id, ct));
+        }
+        return new PollResultDto(worker.Id, worker.Name, jobs);
+    }
+
+    private async Task<WorkerJobDto> Job(Guid sessionId, CancellationToken ct)
+    {
+        var session = await db.AgentSessions.AsNoTracking().SingleAsync(s => s.Id == sessionId, ct);
+        var project = await db.Projects.AsNoTracking().Include(p => p.Repositories).SingleAsync(p => p.Id == session.ProjectId, ct);
+        var checkout = session.CheckoutId is { } c
+            ? await db.Checkouts.AsNoTracking().Where(x => x.Id == c)
+                .Select(x => new CheckoutDto(x.Id, x.ProjectId, x.WorkerId, x.Branch, x.Path)).SingleOrDefaultAsync(ct)
+            : null;
+
+        var messages = await db.SessionMessages.AsNoTracking()
+            .Where(m => m.SessionId == sessionId && m.Id > session.HandledThroughMessageId && m.AuthorKind != ActorKind.Agent)
+            .OrderBy(m => m.Id)
+            .ToListAsync(ct);
+        var userIds = messages.Where(m => m.AuthorUserId != null).Select(m => m.AuthorUserId!.Value).Distinct().ToList();
+        var names = await db.Users.Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.DisplayName ?? u.Email, ct);
+        string From(SessionMessage m)
+        {
+            var person = names.GetValueOrDefault(m.AuthorUserId ?? Guid.Empty, "?");
+            return m.AuthorKind == ActorKind.Ai ? $"{m.AuthorName} for {person}" : person;
+        }
+
+        return new WorkerJobDto(
+            session.Id,
+            project.Name,
+            project.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList(),
+            checkout,
+            session.AgentSessionId,
+            messages.Select(m => new JobMessageDto(m.Id, From(m), m.Text)).ToList());
+    }
+
+    /// <summary>The daemon made the session's working folder.</summary>
+    public async Task<CheckoutDto> ReportCheckout(Guid workerId, Guid sessionId, string? path, string? branch, CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        var checkout = new Checkout
+        {
+            Id = Guid.CreateVersion7(),
+            ProjectId = session.ProjectId,
+            WorkerId = workerId,
+            Path = Required(path, Checkout.PathMaxLength, "path"),
+            Branch = Required(branch, Checkout.BranchMaxLength, "branch"),
+            CreatedAt = Now,
+        };
+        db.Checkouts.Add(checkout);
+        session.CheckoutId = checkout.Id;
+        await db.SaveChangesAsync(ct);
+        return new CheckoutDto(checkout.Id, checkout.ProjectId, checkout.WorkerId, checkout.Branch, checkout.Path);
+    }
+
+    /// <summary>What the agent said, with what it did on the way.</summary>
+    public async Task<long> AddAgentMessage(Guid workerId, Guid sessionId, string? text, IReadOnlyList<string>? steps, CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        var message = new SessionMessage
+        {
+            SessionId = session.Id,
+            AuthorKind = ActorKind.Agent,
+            AuthorName = AgentName,
+            Text = (text ?? "").Trim() is { Length: <= SessionMessage.TextMaxLength } t ? t : throw WorkspaceException.Invalid("message_too_long"),
+            Steps = ValidSteps(steps),
+            CreatedAt = Now,
+        };
+        if (message.Text.Length == 0 && message.Steps.Count == 0) throw WorkspaceException.Invalid("message_required");
+        db.SessionMessages.Add(message);
+        session.UpdatedAt = message.CreatedAt;
+        await db.SaveChangesAsync(ct);
+        return message.Id;
+    }
+
+    /// <summary>
+    /// The agent's turn is over. It had the messages through
+    /// <paramref name="handledThrough"/>; if people wrote more meanwhile, the
+    /// session is queued again for the next turn, else it is idle (or failed).
+    /// </summary>
+    public async Task Finish(Guid workerId, Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        var now = Now;
+        session.HandledThroughMessageId = Math.Max(session.HandledThroughMessageId, handledThrough);
+        if (!string.IsNullOrWhiteSpace(agentSessionId)) session.AgentSessionId = agentSessionId.Trim()[..Math.Min(agentSessionId.Trim().Length, 200)];
+        if (failed && !string.IsNullOrWhiteSpace(error))
+            db.SessionMessages.Add(new SessionMessage
+            {
+                SessionId = session.Id,
+                AuthorKind = ActorKind.Agent,
+                AuthorName = AgentName,
+                Text = error.Trim() is { Length: > 4000 } e ? e[..4000] : error.Trim(),
+                CreatedAt = now,
+            });
+
+        var more = await db.SessionMessages.AnyAsync(m =>
+            m.SessionId == sessionId && m.Id > session.HandledThroughMessageId && m.AuthorKind != ActorKind.Agent, ct);
+        session.Status = failed ? AgentSessionStatus.Failed : more ? AgentSessionStatus.Queued : AgentSessionStatus.Idle;
+        session.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+    }
+
+    private async Task<AgentSession> RunningHere(Guid workerId, Guid sessionId, CancellationToken ct) =>
+        await db.AgentSessions.SingleOrDefaultAsync(s =>
+            s.Id == sessionId && s.WorkerId == workerId && s.Status == AgentSessionStatus.Running, ct)
+        ?? throw WorkspaceException.Conflict("not_running_here");
+
+    private static string Required(string? raw, int max, string what)
+    {
+        var value = raw?.Trim() ?? "";
+        if (value.Length == 0 || value.Length > max) throw WorkspaceException.Invalid($"{what}_invalid");
+        return value;
+    }
+
+    private static List<string> ValidSteps(IReadOnlyList<string>? steps)
+    {
+        if (steps is null) return [];
+        if (steps.Count > MaxSteps) throw WorkspaceException.Invalid("too_many_steps");
+        return steps.Select(s => s.Trim()).Where(s => s.Length > 0)
+            .Select(s => s.Length > StepMaxLength ? s[..(StepMaxLength - 1)] + "…" : s).ToList();
+    }
+}

@@ -15,6 +15,13 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<McpAuthorizationCode> McpAuthorizationCodes => Set<McpAuthorizationCode>();
     public DbSet<McpToken> McpTokens => Set<McpToken>();
 
+    public DbSet<Project> Projects => Set<Project>();
+    public DbSet<Repository> Repositories => Set<Repository>();
+    public DbSet<Worker> Workers => Set<Worker>();
+    public DbSet<WorkerPairing> WorkerPairings => Set<WorkerPairing>();
+    public DbSet<Checkout> Checkouts => Set<Checkout>();
+    public DbSet<AgentSession> AgentSessions => Set<AgentSession>();
+    public DbSet<SessionMessage> SessionMessages => Set<SessionMessage>();
 
     /// <summary>ASP.NET Core Data Protection keys (encrypt the session cookie). Shared by every API instance.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -88,5 +95,80 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             e.HasIndex(a => a.UserId);
         });
 
+        b.Entity<Project>(e =>
+        {
+            e.Property(p => p.Name).HasMaxLength(Project.NameMaxLength);
+            e.HasIndex(p => p.OwnerUserId);
+            e.HasMany(p => p.Repositories).WithOne().HasForeignKey(r => r.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            // Users are blocked, never deleted.
+            e.HasOne<User>().WithMany().HasForeignKey(p => p.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        b.Entity<Repository>(e =>
+        {
+            e.Property(r => r.Name).HasMaxLength(Repository.NameMaxLength);
+            e.Property(r => r.Url).HasMaxLength(Repository.UrlMaxLength);
+            e.HasIndex(r => r.ProjectId);
+        });
+
+        b.Entity<WorkerPairing>(e =>
+        {
+            e.HasKey(p => p.DeviceCodeHash);
+            e.Property(p => p.DeviceCodeHash).HasMaxLength(32);
+            e.Property(p => p.UserCode).HasMaxLength(WorkerPairing.UserCodeLength);
+            e.Property(p => p.WorkerName).HasMaxLength(Worker.NameMaxLength);
+            e.Property(p => p.PendingToken).HasMaxLength(100);
+            e.HasIndex(p => p.UserCode).IsUnique();
+            e.HasOne<Worker>().WithMany().HasForeignKey(p => p.WorkerId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<Worker>(e =>
+        {
+            e.Property(w => w.Name).HasMaxLength(Worker.NameMaxLength);
+            e.Property(w => w.TokenHash).HasMaxLength(32);
+            e.HasIndex(w => w.TokenHash).IsUnique();
+            e.HasIndex(w => w.OwnerUserId);
+            e.HasOne<User>().WithMany().HasForeignKey(w => w.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        b.Entity<Checkout>(e =>
+        {
+            e.Property(c => c.Branch).HasMaxLength(Checkout.BranchMaxLength);
+            e.Property(c => c.Path).HasMaxLength(Checkout.PathMaxLength);
+            e.HasIndex(c => c.ProjectId);
+            e.HasIndex(c => c.WorkerId);
+            e.HasOne<Project>().WithMany().HasForeignKey(c => c.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Worker>().WithMany().HasForeignKey(c => c.WorkerId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<AgentSession>(e =>
+        {
+            e.Property(s => s.Title).HasMaxLength(AgentSession.TitleMaxLength);
+            e.Property(s => s.Status).HasConversion<string>().HasMaxLength(16);
+            e.Property(s => s.WaitKind).HasConversion<string>().HasMaxLength(16);
+            e.Property(s => s.WaitText).HasMaxLength(AgentSession.WaitTextMaxLength);
+            e.Property(s => s.StartedByClient).HasMaxLength(McpClient.NameMaxLength);
+            e.Property(s => s.AgentSessionId).HasMaxLength(200);
+            e.HasIndex(s => s.Status);
+            // A worker that goes leaves its sessions, to be taken up by another.
+            e.HasOne<Worker>().WithMany().HasForeignKey(s => s.WorkerId).OnDelete(DeleteBehavior.SetNull);
+            e.HasIndex(s => s.ProjectId);
+            e.HasIndex(s => s.UpdatedAt);
+            e.HasOne<Project>().WithMany().HasForeignKey(s => s.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            // A checkout that goes leaves its sessions, without a place to run.
+            e.HasOne<Checkout>().WithMany().HasForeignKey(s => s.CheckoutId).OnDelete(DeleteBehavior.SetNull);
+            // Users are blocked, never deleted.
+            e.HasOne<User>().WithMany().HasForeignKey(s => s.StartedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasMany(s => s.Messages).WithOne().HasForeignKey(m => m.SessionId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<SessionMessage>(e =>
+        {
+            e.Property(m => m.AuthorKind).HasConversion<string>().HasMaxLength(16);
+            e.Property(m => m.AuthorName).HasMaxLength(SessionMessage.AgentNameMaxLength);
+            e.Property(m => m.Text).HasMaxLength(SessionMessage.TextMaxLength);
+            e.HasIndex(m => new { m.SessionId, m.Id });
+            e.HasOne<User>().WithMany().HasForeignKey(m => m.AuthorUserId).OnDelete(DeleteBehavior.Restrict);
+        });
     }
 }
