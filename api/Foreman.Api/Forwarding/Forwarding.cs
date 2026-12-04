@@ -154,15 +154,16 @@ public sealed partial class Forwarding(
     /// <summary>How long a positive owner check holds: an app's page loads many files, the database need not answer each.</summary>
     public static readonly TimeSpan OwnerCheck = TimeSpan.FromSeconds(30);
 
-    private readonly ConcurrentDictionary<(Guid User, Guid Worker), DateTimeOffset> _allowed = new();
+    // Per port: someone in a shared project may open only its apps on another's worker.
+    private readonly ConcurrentDictionary<(Guid User, AppAddress App), DateTimeOffset> _allowed = new();
 
-    public bool AllowedRecently(Guid userId, Guid workerId) =>
-        _allowed.TryGetValue((userId, workerId), out var until) && until > clock.GetUtcNow();
+    public bool AllowedRecently(Guid userId, AppAddress app) =>
+        _allowed.TryGetValue((userId, app), out var until) && until > clock.GetUtcNow();
 
-    public void Remember(Guid userId, Guid workerId, bool allowed)
+    public void Remember(Guid userId, AppAddress app, bool allowed)
     {
-        if (allowed) _allowed[(userId, workerId)] = clock.GetUtcNow() + OwnerCheck;
-        else _allowed.TryRemove((userId, workerId), out _);
+        if (allowed) _allowed[(userId, app)] = clock.GetUtcNow() + OwnerCheck;
+        else _allowed.TryRemove((userId, app), out _);
     }
 
     /// <summary>
@@ -173,7 +174,7 @@ public sealed partial class Forwarding(
     public void Revoke(Guid workerId)
     {
         foreach (var key in _allowed.Keys)
-            if (key.Worker == workerId) _allowed.TryRemove(key, out _);
+            if (key.App.WorkerId == workerId) _allowed.TryRemove(key, out _);
         if (_tunnels.TryRemove(workerId, out var mux)) mux.Close();
     }
 

@@ -16,6 +16,8 @@ public static class AuditTypes
     public const string AiRevoked = "ai_revoked";
     public const string WorkerPaired = "worker_paired";
     public const string WorkerRemoved = "worker_removed";
+    public const string ProjectShared = "project_shared";
+    public const string ProjectUnshared = "project_unshared";
 }
 
 /// <summary>

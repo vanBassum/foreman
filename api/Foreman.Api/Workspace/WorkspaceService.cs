@@ -15,9 +15,28 @@ namespace Foreman.Api.Workspace;
 
 public sealed record RepositoryDto(Guid Id, string Name, string Url);
 
-public sealed record ProjectDto(Guid Id, string Name, IReadOnlyList<RepositoryDto> Repositories);
+/// <summary>Someone in a project: its owner or a member.</summary>
+public sealed record MemberDto(Guid Id, string Name, string Email);
 
-public sealed record WorkerDto(Guid Id, string Name, bool Online);
+/// <param name="Mine">Whether the user owns it: only the owner renames or deletes it and says who is in it.</param>
+/// <param name="Members">Who the owner shared it with.</param>
+/// <param name="LentWorkers">Workers their owners lent to it: anyone in it can run sessions on them.</param>
+public sealed record ProjectDto(
+    Guid Id,
+    string Name,
+    IReadOnlyList<RepositoryDto> Repositories,
+    MemberDto Owner,
+    IReadOnlyList<MemberDto> Members,
+    bool Mine,
+    IReadOnlyList<Guid> LentWorkers);
+
+/// <param name="Mine">The user's own. Otherwise it is someone's in a shared project (<see cref="Owner"/>): lent to it, or running a session of it.</param>
+public sealed record WorkerDto(
+    Guid Id,
+    string Name,
+    bool Online,
+    bool Mine = true,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Owner = null);
 
 /// <summary>A session's working folder on a worker; <see cref="Branch"/> is the session's own branch in every repository.</summary>
 public sealed record CheckoutDto(Guid Id, Guid ProjectId, Guid WorkerId, string Branch, string Path);
@@ -76,6 +95,10 @@ public sealed class WorkspaceException(int status, string code, string? detail =
 
     public static WorkspaceException Conflict(string code, string? detail = null) =>
         new(StatusCodes.Status409Conflict, code, detail);
+
+    /// <summary>Seen, but not the user's to change: only a project's owner manages it.</summary>
+    public static WorkspaceException OwnerOnly() =>
+        new(StatusCodes.Status403Forbidden, "owner_only");
 }
 
 /// <summary>
@@ -96,9 +119,12 @@ public sealed record Acting(Guid UserId, string? Client)
 /// (the daemon, still to come) takes queued sessions up and writes the agent's
 /// side of the conversation.
 ///
-/// Everything is private to its owner: every call takes who acts, and sees
-/// only that user's projects and workers and what is in them. Someone else's
-/// is answered as not found, so its existence does not leak.
+/// Every call takes who acts, and sees only the projects that user owns or is
+/// a member of, and what is in them. Workers stay their owner's: others see
+/// one only when it is lent to a project of theirs or runs a session of it,
+/// and may then run sessions of that project on it and open its apps, never
+/// manage it. What a user may not see is answered as not found, so its
+/// existence does not leak.
 /// </summary>
 public sealed class WorkspaceService(
     ForemanDbContext db,
@@ -117,20 +143,43 @@ public sealed class WorkspaceService(
 
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
 
+    /// <summary>The projects the user owns or is a member of.</summary>
     private IQueryable<Project> Projects(Acting acting) =>
-        db.Projects.Where(p => p.OwnerUserId == acting.UserId);
+        db.Projects.Where(p => p.OwnerUserId == acting.UserId || p.Members.Any(m => m.UserId == acting.UserId));
 
+    /// <summary>A project the user is in, for what only its owner may do.</summary>
+    private async Task<Project> OwnedProject(Acting acting, Guid id, CancellationToken ct)
+    {
+        var project = await Projects(acting).SingleOrDefaultAsync(p => p.Id == id, ct)
+            ?? throw WorkspaceException.NotFound("project");
+        return project.OwnerUserId == acting.UserId ? project : throw WorkspaceException.OwnerOnly();
+    }
+
+    /// <summary>The user's own workers: the ones they manage.</summary>
     private IQueryable<Worker> Workers(Acting acting) =>
         db.Workers.Where(w => w.OwnerUserId == acting.UserId);
 
-    /// <summary>Checkouts of the user's projects on the user's workers.</summary>
-    private IQueryable<Checkout> Checkouts(Acting acting) =>
-        db.Checkouts.Where(c =>
-            db.Projects.Any(p => p.Id == c.ProjectId && p.OwnerUserId == acting.UserId) &&
-            db.Workers.Any(w => w.Id == c.WorkerId && w.OwnerUserId == acting.UserId));
+    /// <summary>The user's own workers, and others' lent to a project of theirs or running a session of it.</summary>
+    private IQueryable<Worker> VisibleWorkers(Acting acting)
+    {
+        var projects = Projects(acting).Select(p => p.Id);
+        return db.Workers.Where(w => w.OwnerUserId == acting.UserId
+            || db.ProjectWorkers.Any(pw => pw.WorkerId == w.Id && projects.Contains(pw.ProjectId))
+            || db.AgentSessions.Any(s => s.WorkerId == w.Id && projects.Contains(s.ProjectId)));
+    }
 
-    private IQueryable<AgentSession> Sessions(Acting acting) =>
-        db.AgentSessions.Where(s => db.Projects.Any(p => p.Id == s.ProjectId && p.OwnerUserId == acting.UserId));
+    /// <summary>Working folders of the user's projects, on whichever worker.</summary>
+    private IQueryable<Checkout> Checkouts(Acting acting)
+    {
+        var projects = Projects(acting).Select(p => p.Id);
+        return db.Checkouts.Where(c => projects.Contains(c.ProjectId));
+    }
+
+    private IQueryable<AgentSession> Sessions(Acting acting)
+    {
+        var projects = Projects(acting).Select(p => p.Id);
+        return db.AgentSessions.Where(s => projects.Contains(s.ProjectId));
+    }
 
     /* -------------------------------- reading ------------------------------- */
 
@@ -140,14 +189,23 @@ public sealed class WorkspaceService(
         var workers = await ListWorkers(acting, ct);
         var checkouts = await ListCheckouts(acting, null, ct);
         var sessions = await ListSessions(acting, null, null, ct);
-        return new WorkspaceDto(projects, workers, checkouts, sessions, processes.Of(workers.Select(w => w.Id)));
+        return new WorkspaceDto(projects, workers, checkouts, sessions, await ListProcesses(acting, null, null, ct));
     }
 
+    /// <summary>The user's workers first, then others' they see through a shared project.</summary>
     public async Task<List<WorkerDto>> ListWorkers(Acting acting, CancellationToken ct)
     {
         var online = Now - OnlineWindow;
-        return await Workers(acting).OrderBy(w => w.Name)
-            .Select(w => new WorkerDto(w.Id, w.Name, w.LastSeenAt != null && w.LastSeenAt >= online)).ToListAsync(ct);
+        var workers = await VisibleWorkers(acting)
+            .Select(w => new { w.Id, w.Name, w.OwnerUserId, Online = w.LastSeenAt != null && w.LastSeenAt >= online })
+            .ToListAsync(ct);
+        var owners = await UserNames(workers.Where(w => w.OwnerUserId != acting.UserId).Select(w => w.OwnerUserId), ct);
+        return workers
+            .OrderBy(w => w.OwnerUserId != acting.UserId).ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(w => w.OwnerUserId == acting.UserId
+                ? new WorkerDto(w.Id, w.Name, w.Online)
+                : new WorkerDto(w.Id, w.Name, w.Online, Mine: false, Owner: owners.GetValueOrDefault(w.OwnerUserId, "?")))
+            .ToList();
     }
 
     /// <summary>The user's working folders, optionally only those on one worker.</summary>
@@ -169,14 +227,33 @@ public sealed class WorkspaceService(
             ?? throw WorkspaceException.NotFound("worker");
     }
 
-    /// <summary>The processes on the user's workers, as their daemons last reported them; optionally of one session or worker.</summary>
+    /// <summary>
+    /// The processes as their daemons last reported them: all on the user's own
+    /// workers, and on others' those of sessions in the user's projects.
+    /// Optionally of one session or worker.
+    /// </summary>
     public async Task<List<ProcessDto>> ListProcesses(Acting acting, Guid? sessionId, Guid? workerId, CancellationToken ct)
     {
-        var workers = await Workers(acting).Select(w => w.Id).ToListAsync(ct);
-        return processes.Of(workers)
+        var workers = await VisibleWorkers(acting).Select(w => new { w.Id, Mine = w.OwnerUserId == acting.UserId }).ToListAsync(ct);
+        var own = workers.Where(w => w.Mine).Select(w => w.Id).ToHashSet();
+        var reported = processes.Of(workers.Select(w => w.Id))
             .Where(p => (sessionId is null || p.SessionId == sessionId) && (workerId is null || p.WorkerId == workerId))
             .ToList();
+        var asked = reported.Where(p => !own.Contains(p.WorkerId)).Select(p => p.SessionId).Distinct().ToList();
+        var seen = asked.Count == 0
+            ? []
+            : (await Sessions(acting).Where(s => asked.Contains(s.Id)).Select(s => s.Id).ToListAsync(ct)).ToHashSet();
+        return reported.Where(p => own.Contains(p.WorkerId) || seen.Contains(p.SessionId)).ToList();
     }
+
+    /// <summary>
+    /// Whether the user may open what listens on this port of the worker: on
+    /// their own worker anything, on someone else's only the port of a running
+    /// process of a session in one of their projects.
+    /// </summary>
+    public async Task<bool> MayOpenApp(Acting acting, Guid workerId, int port, CancellationToken ct) =>
+        await Workers(acting).AnyAsync(w => w.Id == workerId, ct)
+        || (await ListProcesses(acting, null, workerId, ct)).Any(p => p.Status == ProcessStatus.Running && p.Ports.Contains(port));
 
     public async Task<ProcessDto> FindProcess(Acting acting, Guid processId, CancellationToken ct) =>
         (await ListProcesses(acting, null, null, ct)).FirstOrDefault(p => p.Id == processId)
@@ -185,26 +262,43 @@ public sealed class WorkspaceService(
     /// <summary>Asks a worker's daemon to stop, restart or remove one of its processes (at its next poll).</summary>
     public async Task AskProcess(Acting acting, Guid workerId, Guid processId, string? action, CancellationToken ct)
     {
-        if (!await Workers(acting).AnyAsync(w => w.Id == workerId, ct)) throw WorkspaceException.NotFound("worker");
-        if (!processes.Has(workerId, processId)) throw WorkspaceException.NotFound("process");
+        if (!(await ListProcesses(acting, null, workerId, ct)).Any(p => p.Id == processId))
+            throw WorkspaceException.NotFound("process");
         if (action is null || !WorkerProcesses.Actions.Contains(action)) throw WorkspaceException.Invalid("action_invalid");
         processes.Ask(workerId, processId, action);
     }
 
     public async Task<List<ProjectDto>> ListProjects(Acting acting, CancellationToken ct)
     {
-        var projects = await Projects(acting).Include(p => p.Repositories).ToListAsync(ct);
-        return projects.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).Select(ToDto).ToList();
+        var projects = await WithDetails(Projects(acting)).ToListAsync(ct);
+        return (await ToDtos(acting, projects, ct)).OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
-    public async Task<ProjectDto> GetProject(Acting acting, Guid id, CancellationToken ct) =>
-        ToDto(await Projects(acting).Include(p => p.Repositories).SingleOrDefaultAsync(p => p.Id == id, ct)
-            ?? throw WorkspaceException.NotFound("project"));
+    public async Task<ProjectDto> GetProject(Acting acting, Guid id, CancellationToken ct)
+    {
+        var project = await WithDetails(Projects(acting)).SingleOrDefaultAsync(p => p.Id == id, ct)
+            ?? throw WorkspaceException.NotFound("project");
+        return (await ToDtos(acting, [project], ct))[0];
+    }
 
-    private static ProjectDto ToDto(Project p) => new(
-        p.Id,
-        p.Name,
-        p.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList());
+    private static IQueryable<Project> WithDetails(IQueryable<Project> projects) =>
+        projects.Include(p => p.Repositories).Include(p => p.Members).Include(p => p.LentWorkers).AsSplitQuery();
+
+    private async Task<List<ProjectDto>> ToDtos(Acting acting, List<Project> projects, CancellationToken ct)
+    {
+        var ids = projects.SelectMany(p => p.Members.Select(m => m.UserId).Append(p.OwnerUserId)).Distinct().ToList();
+        var people = await db.Users.Where(u => ids.Contains(u.Id))
+            .ToDictionaryAsync(u => u.Id, u => new MemberDto(u.Id, u.DisplayName ?? u.Email, u.Email), ct);
+        MemberDto Person(Guid id) => people.GetValueOrDefault(id) ?? new MemberDto(id, "?", "");
+        return projects.Select(p => new ProjectDto(
+            p.Id,
+            p.Name,
+            p.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList(),
+            Person(p.OwnerUserId),
+            p.Members.OrderBy(m => m.AddedAt).Select(m => Person(m.UserId)).ToList(),
+            p.OwnerUserId == acting.UserId,
+            p.LentWorkers.Select(w => w.WorkerId).ToList())).ToList();
+    }
 
     /// <summary>Newest change first.</summary>
     public async Task<List<SessionDto>> ListSessions(Acting acting, Guid? projectId, AgentSessionStatus? status, CancellationToken ct)
@@ -250,25 +344,108 @@ public sealed class WorkspaceService(
         };
         db.Projects.Add(project);
         await db.SaveChangesAsync(ct);
-        return ToDto(project);
+        return await GetProject(acting, project.Id, ct);
     }
 
     public async Task<ProjectDto> RenameProject(Acting acting, Guid id, string? name, CancellationToken ct)
     {
-        var project = await Projects(acting).Include(p => p.Repositories).SingleOrDefaultAsync(p => p.Id == id, ct)
-            ?? throw WorkspaceException.NotFound("project");
+        var project = await OwnedProject(acting, id, ct);
         project.Name = await ValidProjectName(acting, name, id, ct);
         await db.SaveChangesAsync(ct);
-        return ToDto(project);
+        return await GetProject(acting, id, ct);
     }
 
-    /// <summary>Deletes the project with its sessions and checkouts.</summary>
+    /// <summary>Deletes the project with its sessions and checkouts, for everyone in it.</summary>
     public async Task DeleteProject(Acting acting, Guid id, CancellationToken ct)
     {
-        var project = await Projects(acting).SingleOrDefaultAsync(p => p.Id == id, ct)
-            ?? throw WorkspaceException.NotFound("project");
-        db.Projects.Remove(project);
+        db.Projects.Remove(await OwnedProject(acting, id, ct));
         await db.SaveChangesAsync(ct);
+    }
+
+    /* ------------------------------- sharing -------------------------------- */
+
+    /// <summary>The owner shares the project with someone who already signs in to Foreman.</summary>
+    public async Task<ProjectDto> AddMember(Acting acting, Guid projectId, string? email, CancellationToken ct)
+    {
+        var project = await OwnedProject(acting, projectId, ct);
+        if (!EmailAddress.IsValid(email)) throw WorkspaceException.Invalid("email_invalid");
+        var normalized = EmailAddress.Normalize(email!);
+        var user = await db.Users.SingleOrDefaultAsync(u => u.NormalizedEmail == normalized && u.DisabledAt == null, ct)
+            ?? throw WorkspaceException.NotFound("user");
+        if (user.Id == project.OwnerUserId || await db.ProjectMembers.AnyAsync(m => m.ProjectId == projectId && m.UserId == user.Id, ct))
+            throw WorkspaceException.Conflict("already_member");
+
+        db.ProjectMembers.Add(new ProjectMember { ProjectId = projectId, UserId = user.Id, AddedAt = Now });
+        audit.Add(AuditTypes.ProjectShared, acting.UserId, detail: $"project={projectId} member={user.Id}");
+        await db.SaveChangesAsync(ct);
+        return await GetProject(acting, projectId, ct);
+    }
+
+    /// <summary>
+    /// The owner takes a member out, or a member leaves. Their workers leave the
+    /// project with them: its sessions on those go on elsewhere at their next message.
+    /// </summary>
+    public async Task RemoveMember(Acting acting, Guid projectId, Guid userId, CancellationToken ct)
+    {
+        var project = await Projects(acting).SingleOrDefaultAsync(p => p.Id == projectId, ct)
+            ?? throw WorkspaceException.NotFound("project");
+        if (project.OwnerUserId != acting.UserId && userId != acting.UserId) throw WorkspaceException.OwnerOnly();
+        var member = await db.ProjectMembers.SingleOrDefaultAsync(m => m.ProjectId == projectId && m.UserId == userId, ct)
+            ?? throw WorkspaceException.NotFound("member");
+
+        var theirs = await db.Workers.Where(w => w.OwnerUserId == userId).Select(w => w.Id).ToListAsync(ct);
+        await db.ProjectWorkers.Where(pw => pw.ProjectId == projectId && theirs.Contains(pw.WorkerId)).ExecuteDeleteAsync(ct);
+        await Release(projectId, theirs, keepStartedBy: null, ct);
+        db.ProjectMembers.Remove(member);
+        audit.Add(AuditTypes.ProjectUnshared, acting.UserId, detail: $"project={projectId} member={userId}");
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>Lends one of the user's workers to a project they are in: anyone in it may run its sessions there.</summary>
+    public async Task<ProjectDto> LendWorker(Acting acting, Guid projectId, Guid workerId, CancellationToken ct)
+    {
+        await CheckLending(acting, projectId, workerId, ct);
+        if (!await db.ProjectWorkers.AnyAsync(pw => pw.ProjectId == projectId && pw.WorkerId == workerId, ct))
+        {
+            db.ProjectWorkers.Add(new ProjectWorker { ProjectId = projectId, WorkerId = workerId, LentAt = Now });
+            await db.SaveChangesAsync(ct);
+        }
+        return await GetProject(acting, projectId, ct);
+    }
+
+    /// <summary>Takes a lent worker back: others' sessions of the project on it go on elsewhere at their next message.</summary>
+    public async Task<ProjectDto> TakeBackWorker(Acting acting, Guid projectId, Guid workerId, CancellationToken ct)
+    {
+        await CheckLending(acting, projectId, workerId, ct);
+        await db.ProjectWorkers.Where(pw => pw.ProjectId == projectId && pw.WorkerId == workerId).ExecuteDeleteAsync(ct);
+        await Release(projectId, [workerId], keepStartedBy: acting.UserId, ct);
+        return await GetProject(acting, projectId, ct);
+    }
+
+    private async Task CheckLending(Acting acting, Guid projectId, Guid workerId, CancellationToken ct)
+    {
+        if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct)) throw WorkspaceException.NotFound("project");
+        if (!await Workers(acting).AnyAsync(w => w.Id == workerId, ct)) throw WorkspaceException.NotFound("worker");
+    }
+
+    /// <summary>
+    /// Sessions of the project on these workers lose them, and their folders
+    /// there: a new message queues them for another worker. One that was
+    /// running fails. Folders no session uses any more are forgotten.
+    /// </summary>
+    private async Task Release(Guid projectId, List<Guid> workerIds, Guid? keepStartedBy, CancellationToken ct)
+    {
+        if (workerIds.Count == 0) return;
+        var sessions = db.AgentSessions.Where(s => s.ProjectId == projectId && s.WorkerId != null && workerIds.Contains(s.WorkerId.Value));
+        if (keepStartedBy is { } keep) sessions = sessions.Where(s => s.StartedByUserId != keep);
+        await sessions.ExecuteUpdateAsync(u => u
+            .SetProperty(s => s.WorkerId, (Guid?)null)
+            .SetProperty(s => s.CheckoutId, (Guid?)null)
+            .SetProperty(s => s.AgentSessionId, (string?)null)
+            .SetProperty(s => s.Status, s => s.Status == AgentSessionStatus.Running ? AgentSessionStatus.Failed : s.Status), ct);
+        await db.Checkouts
+            .Where(c => c.ProjectId == projectId && workerIds.Contains(c.WorkerId) && !db.AgentSessions.Any(s => s.CheckoutId == c.Id))
+            .ExecuteDeleteAsync(ct);
     }
 
     /// <summary>A project by id, or by its name (ignoring case): an AI client usually knows the name.</summary>
@@ -277,7 +454,9 @@ public sealed class WorkspaceService(
         if (Guid.TryParse(idOrName, out var id) && await Projects(acting).AnyAsync(p => p.Id == id, ct))
             return id;
         var name = idOrName.Trim().ToLowerInvariant();
-        var match = await Projects(acting).Where(p => p.Name.ToLower() == name).Select(p => (Guid?)p.Id).FirstOrDefaultAsync(ct);
+        // Two can share a name, one owned and one shared: the user's own comes first.
+        var match = await Projects(acting).Where(p => p.Name.ToLower() == name)
+            .OrderBy(p => p.OwnerUserId == acting.UserId ? 0 : 1).Select(p => (Guid?)p.Id).FirstOrDefaultAsync(ct);
         return match ?? throw WorkspaceException.NotFound("project");
     }
 
@@ -287,7 +466,8 @@ public sealed class WorkspaceService(
         if (name.Length == 0) throw WorkspaceException.Invalid("name_required");
         if (name.Length > Project.NameMaxLength) throw WorkspaceException.Invalid("name_too_long");
         var lower = name.ToLowerInvariant();
-        if (await Projects(acting).AnyAsync(p => p.Id != self && p.Name.ToLower() == lower, ct))
+        // Unique among the projects the user owns; a shared one may carry the same name.
+        if (await db.Projects.AnyAsync(p => p.OwnerUserId == acting.UserId && p.Id != self && p.Name.ToLower() == lower, ct))
             throw WorkspaceException.Conflict("name_in_use");
         return name;
     }
@@ -336,8 +516,11 @@ public sealed class WorkspaceService(
         await db.SaveChangesAsync(ct);
     }
 
-    private IQueryable<Repository> Repositories(Acting acting) =>
-        db.Repositories.Where(r => db.Projects.Any(p => p.Id == r.ProjectId && p.OwnerUserId == acting.UserId));
+    private IQueryable<Repository> Repositories(Acting acting)
+    {
+        var projects = Projects(acting).Select(p => p.Id);
+        return db.Repositories.Where(r => projects.Contains(r.ProjectId));
+    }
 
     private static string ValidRepositoryUrl(string? raw)
     {
@@ -416,12 +599,14 @@ public sealed class WorkspaceService(
     /// Starts a session with its first message. It is queued until a worker takes
     /// it up. Without a title, the first line of the message becomes the title.
     /// </summary>
-    /// <param name="workerId">The worker that must do it; null for whichever of the user's workers comes first.</param>
+    /// <param name="workerId">The worker that must do it; null for whichever comes first of the user's own and those lent to the project.</param>
     public async Task<SessionDto> StartSession(Acting acting, Guid projectId, Guid? workerId, string? title, string? message, CancellationToken ct)
     {
         if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct))
             throw WorkspaceException.NotFound("project");
-        if (workerId is { } w && !await Workers(acting).AnyAsync(x => x.Id == w, ct))
+        // The user's own worker, or one lent to the project.
+        if (workerId is { } w && !await Workers(acting).AnyAsync(x => x.Id == w, ct)
+            && !await db.ProjectWorkers.AnyAsync(pw => pw.ProjectId == projectId && pw.WorkerId == w, ct))
             throw WorkspaceException.NotFound("worker");
 
         var text = ValidMessage(message);

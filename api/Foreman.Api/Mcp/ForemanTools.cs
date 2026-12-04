@@ -56,6 +56,7 @@ public sealed class ForemanTools(
     public const string ServerInstructions =
         "Foreman runs coding-agent sessions in projects, on workers (machines). " +
         "A project holds git repositories; a session gets its own branch in each. " +
+        "A project can be shared with other people (share_project), and a worker lent to it (lend_worker). " +
         "Set up with create_project and add_repository; see the machines with list_workers. " +
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
@@ -135,11 +136,63 @@ public sealed class ForemanTools(
         Run(async () => await workspace.RenameProject(Acting, await workspace.ResolveProject(Acting, project, ct), name, ct));
 
     [McpServerTool(Name = "delete_project", Destructive = true),
-     Description("Deletes a project with all its sessions and their conversations. This cannot be undone.")]
+     Description("Deletes a project the user owns with all its sessions and their conversations, for everyone in it. This cannot be undone.")]
     public Task<string> DeleteProject(
         [Description("Project id or name.")] string project,
         CancellationToken ct = default) =>
         Run(async () => await workspace.DeleteProject(Acting, await workspace.ResolveProject(Acting, project, ct), ct));
+
+    [McpServerTool(Name = "share_project", Destructive = false),
+     Description("Shares a project the user owns with someone who signs in to Foreman: they see and do everything in it but manage it.")]
+    public Task<ProjectDto> ShareProject(
+        [Description("Project id or name.")] string project,
+        [Description("The other person's e-mail address, as they sign in to Foreman.")] string email,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.AddMember(Acting, await workspace.ResolveProject(Acting, project, ct), email, ct));
+
+    [McpServerTool(Name = "remove_member", Destructive = true),
+     Description("Takes someone out of a project the user owns, or, with the user's own e-mail, leaves a project shared with them. " +
+                 "Their workers leave the project with them.")]
+    public Task<string> RemoveMember(
+        [Description("Project id or name.")] string project,
+        [Description("The member's e-mail address or id.")] string member,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            var found = await workspace.GetProject(acting, await workspace.ResolveProject(acting, project, ct), ct);
+            var who = found.Members.FirstOrDefault(m =>
+                    string.Equals(m.Email, member.Trim(), StringComparison.OrdinalIgnoreCase) || m.Id.ToString() == member.Trim().ToLowerInvariant())
+                ?? throw WorkspaceException.NotFound("member");
+            await workspace.RemoveMember(acting, found.Id, who.Id, ct);
+        });
+
+    [McpServerTool(Name = "lend_worker", Destructive = false),
+     Description("Lends one of the user's workers to a project they are in: anyone in the project can then run its sessions on it, " +
+                 "each session in its own folder and branch.")]
+    public Task<ProjectDto> LendWorker(
+        [Description("Project id or name.")] string project,
+        [Description("Worker id or name.")] string worker,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            return await workspace.LendWorker(acting, await workspace.ResolveProject(acting, project, ct),
+                (await workspace.ResolveWorker(acting, worker, ct)).Id, ct);
+        });
+
+    [McpServerTool(Name = "take_back_worker", Destructive = true),
+     Description("Takes a lent worker back from a project. Others' sessions on it go on elsewhere at their next message.")]
+    public Task<ProjectDto> TakeBackWorker(
+        [Description("Project id or name.")] string project,
+        [Description("Worker id or name.")] string worker,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            return await workspace.TakeBackWorker(acting, await workspace.ResolveProject(acting, project, ct),
+                (await workspace.ResolveWorker(acting, worker, ct)).Id, ct);
+        });
 
     /* ----------------------------- repositories ----------------------------- */
 

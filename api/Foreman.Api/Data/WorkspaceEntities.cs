@@ -1,9 +1,9 @@
 namespace Foreman.Api.Data;
 
 // The workspace: projects, the workers that do the work, their checkouts, and
-// the coding-agent sessions in them. Private: a user sees and works in only
-// their own projects and workers, and the sessions in those. All timestamps
-// are UTC.
+// the coding-agent sessions in them. A user sees the projects they own or are
+// a member of, and the sessions in those; workers stay their owner's, unless
+// lent to a project. All timestamps are UTC.
 
 public sealed class Project
 {
@@ -11,7 +11,7 @@ public sealed class Project
 
     public Guid Id { get; set; }
 
-    /// <summary>The only user who sees the project and its sessions.</summary>
+    /// <summary>Who made it: the only one who renames or deletes it and says who else is in it (<see cref="Members"/>).</summary>
     public Guid OwnerUserId { get; set; }
 
     /// <summary>Unique among the owner's projects.</summary>
@@ -20,6 +20,31 @@ public sealed class Project
     public DateTime CreatedAt { get; set; }
 
     public List<Repository> Repositories { get; set; } = [];
+
+    /// <summary>Who works in it besides the owner: they see and do everything in it but manage it.</summary>
+    public List<ProjectMember> Members { get; set; } = [];
+
+    /// <summary>Workers their owners lent to the project: anyone in it can run sessions on them.</summary>
+    public List<ProjectWorker> LentWorkers { get; set; } = [];
+}
+
+/// <summary>A user the owner shared the project with.</summary>
+public sealed class ProjectMember
+{
+    public Guid ProjectId { get; set; }
+    public Guid UserId { get; set; }
+    public DateTime AddedAt { get; set; }
+}
+
+/// <summary>
+/// A worker its owner lent to a project they are in: sessions of the project,
+/// whoever started them, may run on it, each in its own folder and branch.
+/// </summary>
+public sealed class ProjectWorker
+{
+    public Guid ProjectId { get; set; }
+    public Guid WorkerId { get; set; }
+    public DateTime LentAt { get; set; }
 }
 
 /// <summary>

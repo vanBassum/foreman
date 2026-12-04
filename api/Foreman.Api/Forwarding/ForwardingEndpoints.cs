@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
 using Foreman.Api.Workers;
+using Foreman.Api.Workspace;
 
 namespace Foreman.Api.Forwarding;
 
@@ -36,12 +37,12 @@ public static class ForwardingEndpoints
         // Opens an app on one of the user's workers in the browser: a ticket
         // for the app's host, which turns it into that host's access cookie.
         app.MapGet("/api/forward/open", async (Guid worker, int port, string? path, HttpContext context,
-                Forwarding forwarding, ForemanDbContext db, IOptions<AuthSettings> auth) =>
+                Forwarding forwarding, WorkspaceService workspace, IOptions<AuthSettings> auth) =>
             {
                 if (context.User.GetUserId() is not { } userId)
                     return Results.Redirect($"{auth.Value.PublicOrigin}/login");
                 if (port is < 1 or > 65535) return Results.BadRequest();
-                if (!await db.Workers.AnyAsync(w => w.Id == worker && w.OwnerUserId == userId, context.RequestAborted))
+                if (!await workspace.MayOpenApp(new Acting(userId, null), worker, port, context.RequestAborted))
                     return Results.NotFound();
 
                 var app = new AppAddress(worker, port);

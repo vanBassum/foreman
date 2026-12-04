@@ -170,8 +170,9 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     /// <summary>
     /// The daemon's heartbeat. Sessions this worker had running that the daemon
     /// no longer runs (it restarted) are queued again; then it takes up to
-    /// <paramref name="capacity"/> minus what it runs of its owner's queued
-    /// sessions: those meant for any worker, or for this one.
+    /// <paramref name="capacity"/> minus what it runs of the queued sessions
+    /// of projects its owner is in: those meant for this worker, and those for
+    /// any worker that its owner started or that are of a project it is lent to.
     /// </summary>
     public async Task<PollResultDto> Poll(Guid workerId, int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct)
     {
@@ -188,14 +189,18 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         if (free <= 0) return new PollResultDto(worker.Id, worker.Name, jobs);
 
         var queued = await db.AgentSessions
-            .Where(s => s.Status == AgentSessionStatus.Queued && (s.WorkerId == null || s.WorkerId == workerId)
-                && db.Projects.Any(p => p.Id == s.ProjectId && p.OwnerUserId == worker.OwnerUserId))
+            .Where(s => s.Status == AgentSessionStatus.Queued
+                && (s.WorkerId == workerId
+                    || (s.WorkerId == null && (s.StartedByUserId == worker.OwnerUserId
+                        || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))
+                && db.Projects.Any(p => p.Id == s.ProjectId
+                    && (p.OwnerUserId == worker.OwnerUserId || p.Members.Any(m => m.UserId == worker.OwnerUserId))))
             .Select(s => new { s.Id, s.UpdatedAt })
             .ToListAsync(ct);
 
         foreach (var candidate in queued.OrderBy(s => s.UpdatedAt).Take(free))
         {
-            // Another worker of the same owner may take it at the same moment: only one wins.
+            // Another worker may take it at the same moment: only one wins.
             var taken = await db.AgentSessions
                 .Where(s => s.Id == candidate.Id && s.Status == AgentSessionStatus.Queued && (s.WorkerId == null || s.WorkerId == workerId))
                 .ExecuteUpdateAsync(u => u

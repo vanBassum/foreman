@@ -259,4 +259,96 @@ public sealed class WorkerTests : IDisposable
         Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Delete, $"/api/workers/{process.WorkerId}", ann)).StatusCode);
         Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Processes);
     }
+
+    /* ------------------------------- sharing ------------------------------ */
+
+    [Fact]
+    public async Task A_shared_project_is_worked_in_together_but_managed_by_its_owner()
+    {
+        var ann = await SignIn("ann@example.com");
+        var bob = await SignIn("bob@example.com");
+        var carol = await SignIn("carol@example.com");
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", ann, new { name = "Game" }));
+
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "nobody@example.com" })).StatusCode);
+        var shared = await Read<ProjectDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "BOB@example.com" }));
+        Assert.Equal("bob@example.com", Assert.Single(shared.Members).Email);
+        Assert.Equal(HttpStatusCode.Conflict, (await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "bob@example.com" })).StatusCode);
+
+        // Bob works in it, but does not manage it; Carol does not see it.
+        var seen = Assert.Single((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", bob))).Projects);
+        Assert.False(seen.Mine);
+        Assert.Equal("ann@example.com", seen.Owner.Email);
+        await Read<RepositoryDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/repositories", bob, new { url = "https://example.com/me/game.git" }));
+        Assert.Equal(HttpStatusCode.Forbidden, (await Ui(HttpMethod.Put, $"/api/projects/{project.Id}", bob, new { name = "Mine now" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Ui(HttpMethod.Delete, $"/api/projects/{project.Id}", bob)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", bob, new { email = "carol@example.com" })).StatusCode);
+        Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", carol))).Projects);
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/repositories", carol, new { url = "https://x/y.git" })).StatusCode);
+
+        // Each runs their sessions on their own workers.
+        var annsToken = await Pair(ann, "anns-box");
+        var bobsToken = await Pair(bob, "bobs-box");
+        var bobs = await Read<SessionDto>(await Ui(HttpMethod.Post, "/api/sessions", bob, new { projectId = project.Id, message = "Add a score." }));
+        Assert.Empty((await Poll(annsToken)).Jobs);
+        Assert.Equal(bobs.Id, Assert.Single((await Poll(bobsToken)).Jobs).SessionId);
+        Assert.Contains(bobs.Id, (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Sessions.Select(s => s.Id));
+
+        // Ann lends hers: then Bob's work may go there too, and Bob sees it, not to manage.
+        var annsWorker = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Workers.Single(w => w.Mine).Id;
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Put, $"/api/projects/{project.Id}/workers/{annsWorker}", bob)).StatusCode);
+        Assert.Equal([annsWorker], (await Read<ProjectDto>(await Ui(HttpMethod.Put, $"/api/projects/{project.Id}/workers/{annsWorker}", ann))).LentWorkers);
+        var lent = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", bob))).Workers.Single(w => w.Id == annsWorker);
+        Assert.Equal((false, "ann@example.com"), (lent.Mine, lent.Owner));
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Delete, $"/api/workers/{annsWorker}", bob)).StatusCode);
+        var onAnns = await Read<SessionDto>(await Ui(HttpMethod.Post, "/api/sessions", bob, new { projectId = project.Id, workerId = annsWorker, message = "Add sound." }));
+        Assert.Equal(onAnns.Id, Assert.Single((await Poll(annsToken)).Jobs).SessionId);
+
+        // Taken back: Bob's session there lets go of it.
+        await Read<ProjectDto>(await Ui(HttpMethod.Delete, $"/api/projects/{project.Id}/workers/{annsWorker}", ann));
+        var released = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", bob))).Sessions.Single(s => s.Id == onAnns.Id);
+        Assert.Null(released.WorkerId);
+        Assert.Equal(AgentSessionStatus.Failed, released.Status);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await Ui(HttpMethod.Post, "/api/sessions", bob, new { projectId = project.Id, workerId = annsWorker, message = "Again." })).StatusCode);
+
+        // Bob leaves.
+        var bobId = shared.Members.Single().Id;
+        Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Delete, $"/api/projects/{project.Id}/members/{bobId}", bob)).StatusCode);
+        Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", bob))).Projects);
+    }
+
+    [Fact]
+    public async Task A_member_opens_only_the_projects_apps_on_anothers_worker()
+    {
+        var ann = await SignIn("ann@example.com");
+        var bob = await SignIn("bob@example.com");
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", ann, new { name = "Game" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "bob@example.com" }));
+        var token = await Pair(ann);
+        var session = await Read<SessionDto>(await Ui(HttpMethod.Post, "/api/sessions", ann, new { projectId = project.Id, message = "Run it." }));
+        await Poll(token);
+        await Read<PollResultDto>(await Daemon("/api/worker/poll", token, new
+        {
+            capacity = 2,
+            running = new[] { session.Id },
+            processes = new[]
+            {
+                new
+                {
+                    id = Guid.NewGuid(), sessionId = session.Id, name = "game", command = "npm run dev", directory = ".",
+                    status = "running", exitCode = (int?)null, ports = new[] { 5173 }, output = Array.Empty<string>(),
+                },
+            },
+        }));
+
+        var workspace = await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", bob));
+        var process = Assert.Single(workspace.Processes);
+        Assert.Equal(HttpStatusCode.Redirect, (await Ui(HttpMethod.Get, $"/api/forward/open?worker={process.WorkerId}&port=5173", bob)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Get, $"/api/forward/open?worker={process.WorkerId}&port=22", bob)).StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, (await Ui(HttpMethod.Get, $"/api/forward/open?worker={process.WorkerId}&port=22", ann)).StatusCode);
+        // Bob may stop it, as Ann may.
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await Ui(HttpMethod.Post, $"/api/workers/{process.WorkerId}/processes/{process.Id}", bob, new { action = "stop" })).StatusCode);
+    }
 }

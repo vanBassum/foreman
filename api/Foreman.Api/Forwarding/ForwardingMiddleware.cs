@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
+using Foreman.Api.Workspace;
 
 namespace Foreman.Api.Forwarding;
 
@@ -85,17 +86,22 @@ public sealed partial class ForwardingMiddleware(
         else await ProxyHttp(context, app, tunnel);
     }
 
-    /// <summary>Whether the user still owns the worker and is not blocked; positive answers hold for <see cref="Forwarding.OwnerCheck"/>.</summary>
+    /// <summary>
+    /// Whether the user is not blocked and may still open the app: on their own
+    /// worker, or as a port of a session in a project they are in (see
+    /// WorkspaceService.MayOpenApp). Positive answers hold for <see cref="Forwarding.OwnerCheck"/>.
+    /// </summary>
     private async Task<bool> Allowed(HttpContext context, Guid userId, AppAddress app, CancellationToken ct = default)
     {
-        if (forwarding.AllowedRecently(userId, app.WorkerId)) return true;
+        if (forwarding.AllowedRecently(userId, app)) return true;
 
         // A scope of its own: also asked from a WebSocket's watch, beside the request's other work.
         await using var scope = context.RequestServices.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ForemanDbContext>();
-        var allowed = await db.Workers.AnyAsync(w => w.Id == app.WorkerId && w.OwnerUserId == userId
-            && db.Users.Any(u => u.Id == userId && u.DisabledAt == null), ct.CanBeCanceled ? ct : context.RequestAborted);
-        forwarding.Remember(userId, app.WorkerId, allowed);
+        var cancel = ct.CanBeCanceled ? ct : context.RequestAborted;
+        var allowed = await db.Users.AnyAsync(u => u.Id == userId && u.DisabledAt == null, cancel)
+            && await scope.ServiceProvider.GetRequiredService<WorkspaceService>().MayOpenApp(new Acting(userId, null), app.WorkerId, app.Port, cancel);
+        forwarding.Remember(userId, app, allowed);
         return allowed;
     }
 

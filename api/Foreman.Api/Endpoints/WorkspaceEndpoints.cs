@@ -4,6 +4,8 @@ namespace Foreman.Api.Endpoints;
 
 public sealed record ProjectInput(string? Name);
 
+public sealed record MemberInput(string? Email);
+
 /// <summary>Without a name, the last part of the URL.</summary>
 public sealed record RepositoryInput(string? Name, string? Url);
 
@@ -55,6 +57,29 @@ public static class WorkspaceEndpoints
                 return Results.NoContent();
             })
             .WithName("Project_Delete");
+
+        group.MapPost("/projects/{id:guid}/members", async (Guid id, MemberInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.AddMember(Acting.From(http.User), id, input.Email, ct)))
+            .WithName("Project_AddMember")
+            .Produces<ProjectDto>();
+
+        // The owner takes someone out, or a member leaves (their own id).
+        group.MapDelete("/projects/{id:guid}/members/{userId:guid}", async (Guid id, Guid userId, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+            {
+                await ws.RemoveMember(Acting.From(http.User), id, userId, ct);
+                return Results.NoContent();
+            })
+            .WithName("Project_RemoveMember");
+
+        group.MapPut("/projects/{id:guid}/workers/{workerId:guid}", async (Guid id, Guid workerId, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.LendWorker(Acting.From(http.User), id, workerId, ct)))
+            .WithName("Project_LendWorker")
+            .Produces<ProjectDto>();
+
+        group.MapDelete("/projects/{id:guid}/workers/{workerId:guid}", async (Guid id, Guid workerId, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.TakeBackWorker(Acting.From(http.User), id, workerId, ct)))
+            .WithName("Project_TakeBackWorker")
+            .Produces<ProjectDto>();
 
         group.MapPost("/projects/{id:guid}/repositories", async (Guid id, RepositoryInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
                 Results.Ok(await ws.AddRepository(Acting.From(http.User), id, input.Name, input.Url, ct)))
