@@ -137,14 +137,50 @@ public sealed class WorkspaceService(
     public async Task<WorkspaceDto> GetWorkspace(Acting acting, CancellationToken ct)
     {
         var projects = await ListProjects(acting, ct);
-        var online = Now - OnlineWindow;
-        var workers = await Workers(acting).OrderBy(w => w.Name)
-            .Select(w => new WorkerDto(w.Id, w.Name, w.LastSeenAt != null && w.LastSeenAt >= online)).ToListAsync(ct);
-        var checkouts = await Checkouts(acting).OrderBy(c => c.Branch)
-            .Select(c => new CheckoutDto(c.Id, c.ProjectId, c.WorkerId, c.Branch, c.Path)).ToListAsync(ct);
+        var workers = await ListWorkers(acting, ct);
+        var checkouts = await ListCheckouts(acting, null, ct);
         var sessions = await ListSessions(acting, null, null, ct);
         return new WorkspaceDto(projects, workers, checkouts, sessions, processes.Of(workers.Select(w => w.Id)));
     }
+
+    public async Task<List<WorkerDto>> ListWorkers(Acting acting, CancellationToken ct)
+    {
+        var online = Now - OnlineWindow;
+        return await Workers(acting).OrderBy(w => w.Name)
+            .Select(w => new WorkerDto(w.Id, w.Name, w.LastSeenAt != null && w.LastSeenAt >= online)).ToListAsync(ct);
+    }
+
+    /// <summary>The user's working folders, optionally only those on one worker.</summary>
+    public async Task<List<CheckoutDto>> ListCheckouts(Acting acting, Guid? workerId, CancellationToken ct)
+    {
+        var query = Checkouts(acting);
+        if (workerId is { } w) query = query.Where(c => c.WorkerId == w);
+        return await query.OrderBy(c => c.Branch)
+            .Select(c => new CheckoutDto(c.Id, c.ProjectId, c.WorkerId, c.Branch, c.Path)).ToListAsync(ct);
+    }
+
+    /// <summary>A worker by id, or by its name (ignoring case).</summary>
+    public async Task<WorkerDto> ResolveWorker(Acting acting, string idOrName, CancellationToken ct)
+    {
+        var workers = await ListWorkers(acting, ct);
+        var name = idOrName.Trim();
+        return workers.FirstOrDefault(w => Guid.TryParse(name, out var id) && w.Id == id)
+            ?? workers.FirstOrDefault(w => string.Equals(w.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? throw WorkspaceException.NotFound("worker");
+    }
+
+    /// <summary>The processes on the user's workers, as their daemons last reported them; optionally of one session or worker.</summary>
+    public async Task<List<ProcessDto>> ListProcesses(Acting acting, Guid? sessionId, Guid? workerId, CancellationToken ct)
+    {
+        var workers = await Workers(acting).Select(w => w.Id).ToListAsync(ct);
+        return processes.Of(workers)
+            .Where(p => (sessionId is null || p.SessionId == sessionId) && (workerId is null || p.WorkerId == workerId))
+            .ToList();
+    }
+
+    public async Task<ProcessDto> FindProcess(Acting acting, Guid processId, CancellationToken ct) =>
+        (await ListProcesses(acting, null, null, ct)).FirstOrDefault(p => p.Id == processId)
+        ?? throw WorkspaceException.NotFound("process");
 
     /// <summary>Asks a worker's daemon to stop, restart or remove one of its processes (at its next poll).</summary>
     public async Task AskProcess(Acting acting, Guid workerId, Guid processId, string? action, CancellationToken ct)
@@ -160,6 +196,10 @@ public sealed class WorkspaceService(
         var projects = await Projects(acting).Include(p => p.Repositories).ToListAsync(ct);
         return projects.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).Select(ToDto).ToList();
     }
+
+    public async Task<ProjectDto> GetProject(Acting acting, Guid id, CancellationToken ct) =>
+        ToDto(await Projects(acting).Include(p => p.Repositories).SingleOrDefaultAsync(p => p.Id == id, ct)
+            ?? throw WorkspaceException.NotFound("project"));
 
     private static ProjectDto ToDto(Project p) => new(
         p.Id,
@@ -272,6 +312,10 @@ public sealed class WorkspaceService(
         await db.SaveChangesAsync(ct);
         return new RepositoryDto(repository.Id, repository.Name, repository.Url);
     }
+
+    public async Task<RepositoryDto> GetRepository(Acting acting, Guid id, CancellationToken ct) =>
+        await Repositories(acting).Where(r => r.Id == id).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).SingleOrDefaultAsync(ct)
+        ?? throw WorkspaceException.NotFound("repository");
 
     public async Task<RepositoryDto> UpdateRepository(Acting acting, Guid id, string? name, string? url, CancellationToken ct)
     {

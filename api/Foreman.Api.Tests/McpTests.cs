@@ -110,7 +110,143 @@ public class McpTests : IDisposable
         return await _client.SendAsync(request);
     }
 
+    /// <summary>The JSON-RPC answer, from a JSON body or the data line of an event stream.</summary>
+    private static async Task<JsonNode> RpcResult(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        var data = body.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("data:"));
+        return JsonNode.Parse(data is null ? body : data["data:".Length..])!["result"]!;
+    }
+
+    /// <summary>Calls a tool that must succeed; returns what it returned, parsed.</summary>
+    private async Task<JsonNode?> Tool(string token, string name, object? arguments = null)
+    {
+        var result = await RpcResult(await McpPost(token, "tools/call", new { name, arguments = arguments ?? new { } }));
+        var text = result["content"]![0]!["text"]!.GetValue<string>();
+        Assert.False(result["isError"]?.GetValue<bool>() ?? false, text);
+        return text.TrimStart().StartsWith('{') || text.TrimStart().StartsWith('[') ? JsonNode.Parse(text) : JsonValue.Create(text);
+    }
+
+    /// <summary>Calls a tool that must refuse; returns the refusal's text.</summary>
+    private async Task<string> ToolError(string token, string name, object? arguments = null)
+    {
+        var result = await RpcResult(await McpPost(token, "tools/call", new { name, arguments = arguments ?? new { } }));
+        Assert.True(result["isError"]?.GetValue<bool>() ?? false);
+        return result["content"]![0]!["text"]!.GetValue<string>();
+    }
+
+    /// <summary>A worker of the user, as pairing leaves it, seen just now.</summary>
+    private async Task<Guid> AddWorker(Participant p, string name)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ForemanDbContext>();
+        var worker = new Worker
+        {
+            Id = Guid.NewGuid(),
+            OwnerUserId = p.User.Id,
+            Name = name,
+            CreatedAt = _factory.Clock.GetUtcNow().UtcDateTime,
+            LastSeenAt = _factory.Clock.GetUtcNow().UtcDateTime,
+            TokenHash = RandomNumberGenerator.GetBytes(32),
+        };
+        db.Workers.Add(worker);
+        await db.SaveChangesAsync();
+        return worker.Id;
+    }
+
     /* -------------------------------- tests ------------------------------- */
+
+    [Fact]
+    public async Task An_ai_sets_up_a_project_with_its_repositories()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+
+        var project = (await Tool(token, "create_project", new { name = "SourFace" }))!;
+        Assert.Contains("name_in_use", await ToolError(token, "create_project", new { name = "sourface" }));
+
+        var repo = (await Tool(token, "add_repository", new { project = "SourFace", url = "git@github.com:me/sour-face.git" }))!;
+        Assert.Equal("sour-face", repo["name"]!.GetValue<string>());
+        var repoId = repo["id"]!.GetValue<Guid>();
+
+        // Only what is given changes.
+        var moved = (await Tool(token, "update_repository", new { repositoryId = repoId, url = "https://example.com/me/sour-face.git" }))!;
+        Assert.Equal(("sour-face", "https://example.com/me/sour-face.git"), (moved["name"]!.GetValue<string>(), moved["url"]!.GetValue<string>()));
+        var renamed = (await Tool(token, "update_repository", new { repositoryId = repoId, name = "app" }))!;
+        Assert.Equal(("app", "https://example.com/me/sour-face.git"), (renamed["name"]!.GetValue<string>(), renamed["url"]!.GetValue<string>()));
+
+        await Tool(token, "rename_project", new { project = project["id"]!.GetValue<Guid>().ToString(), name = "Sour Face" });
+        var got = (await Tool(token, "get_project", new { project = "sour face" }))!;
+        Assert.Equal("app", Assert.Single(got["repositories"]!.AsArray())!["name"]!.GetValue<string>());
+
+        // Someone else's is not there.
+        var bob = await Join("bob@example.com");
+        var bobs = await Connect(bob);
+        Assert.Contains("project_not_found", await ToolError(bobs, "get_project", new { project = "Sour Face" }));
+        Assert.Contains("repository_not_found", await ToolError(bobs, "remove_repository", new { repositoryId = repoId }));
+
+        await Tool(token, "remove_repository", new { repositoryId = repoId });
+        Assert.Empty((await Tool(token, "get_project", new { project = "Sour Face" }))!["repositories"]!.AsArray());
+        await Tool(token, "delete_project", new { project = "Sour Face" });
+        Assert.Empty((await Tool(token, "list_projects"))!.AsArray());
+    }
+
+    [Fact]
+    public async Task An_ai_sees_the_workers_and_runs_a_session_on_one()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        var workerId = await AddWorker(p, "dev-01");
+        await AddWorker(await Join("bob@example.com"), "bobs-box");
+
+        var worker = Assert.Single((await Tool(token, "list_workers"))!.AsArray())!;
+        Assert.Equal(("dev-01", true), (worker["name"]!.GetValue<string>(), worker["online"]!.GetValue<bool>()));
+        Assert.Contains("worker_not_found", await ToolError(token, "get_worker", new { worker = "bobs-box" }));
+
+        await Tool(token, "create_project", new { name = "SourFace" });
+        var session = (await Tool(token, "start_session", new { project = "SourFace", message = "Go.", worker = "DEV-01" }))!;
+        Assert.Equal(workerId, session["workerId"]!.GetValue<Guid>());
+        Assert.Contains("worker_not_found", await ToolError(token, "start_session", new { project = "SourFace", message = "Go.", worker = "bobs-box" }));
+
+        var detail = (await Tool(token, "get_worker", new { worker = workerId.ToString() }))!;
+        Assert.Equal(session["id"]!.GetValue<Guid>(), Assert.Single(detail["activeSessions"]!.AsArray())!["id"]!.GetValue<Guid>());
+
+        var renamed = (await Tool(token, "rename_worker", new { worker = "dev-01", name = "laptop" }))!;
+        Assert.Equal("laptop", renamed["name"]!.GetValue<string>());
+        await Tool(token, "remove_worker", new { worker = "laptop" });
+        Assert.Empty((await Tool(token, "list_workers"))!.AsArray());
+    }
+
+    [Fact]
+    public async Task An_ai_reads_and_stops_the_processes_with_links_to_their_apps()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        var workerId = await AddWorker(p, "dev-01");
+        await Tool(token, "create_project", new { name = "SourFace" });
+        var sessionId = (await Tool(token, "start_session", new { project = "SourFace", message = "Go." }))!["id"]!.GetValue<Guid>();
+        var processId = Guid.NewGuid();
+        var processes = _factory.Services.GetRequiredService<Foreman.Api.Workers.WorkerProcesses>();
+        processes.Reported(workerId, [new(processId, sessionId, "ui", "npm run dev", "ui", Foreman.Api.Workers.ProcessStatus.Running, null, [5173],
+            [.. Enumerable.Range(1, 150).Select(i => $"line {i}")])]);
+
+        var listed = Assert.Single((await Tool(token, "list_processes", new { sessionId }))!.AsArray())!;
+        var app = Assert.Single(listed["apps"]!.AsArray())!;
+        Assert.Equal($"{ForemanApiFactory.Origin}/api/forward/open?worker={workerId}&port=5173", app["url"]!.GetValue<string>());
+        Assert.Null(listed["output"]);
+        Assert.Empty((await Tool(token, "list_processes", new { sessionId = Guid.NewGuid() }))!.AsArray());
+
+        var output = (await Tool(token, "process_output", new { processId, lines = 2 }))!;
+        Assert.Equal(["line 149", "line 150"], output["lines"]!.AsArray().Select(l => l!.GetValue<string>()));
+
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("process_not_found", await ToolError(bobs, "stop_process", new { processId }));
+
+        await Tool(token, "restart_process", new { processId });
+        var commands = processes.Reported(workerId, []);
+        Assert.Equal(new Foreman.Api.Workers.ProcessCommandDto(processId, "restart"), Assert.Single(commands));
+    }
 
     [Fact]
     public async Task Without_a_token_mcp_points_the_client_at_sign_in()

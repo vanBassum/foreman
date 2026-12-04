@@ -60,7 +60,16 @@ Run the API in `api/Foreman.Api/` with `dotnet run --launch-profile http` (http:
 
 AI clients connect on `/api/mcp` (streamable HTTP, stateless) with an OAuth 2.1 token, never with the session cookie. They register themselves (`POST /api/oauth/register`), the user allows them on `/connect` in the UI, and they get a token for `Mcp:TokenLifetime` (90 days). Users see and revoke their connections under **Settings → Your AI**.
 
-The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI work in the workspace on the user's behalf: `list_projects`, `list_sessions`, `get_session`, `start_session`, `send_message`, `answer_session`, and `who_am_i`. What an AI does shows in the UI as done by that AI for that user.
+The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI do on the user's behalf what the user can do in the UI:
+
+- projects: `list_projects`, `get_project`, `create_project`, `rename_project`, `delete_project`
+- repositories: `add_repository`, `update_repository`, `remove_repository`
+- workers: `list_workers`, `get_worker`, `rename_worker`, `remove_worker`
+- sessions: `list_sessions`, `get_session`, `start_session` (optionally on one worker), `send_message` (also resumes an idle or failed session), `answer_session`
+- processes: `list_processes` (with a link per port to open the app), `process_output`, `stop_process`, `restart_process`, `remove_process`
+- `who_am_i`
+
+Pairing a worker stays with the person at the machine. What an AI does shows in the UI as done by that AI for that user.
 
 ## Workspace
 
