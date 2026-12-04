@@ -53,6 +53,7 @@ builder.Services.AddSingleton(sp => new ForemanClient(new HttpClient(new Sockets
 }));
 builder.Services.AddSingleton<CredentialStore>();
 builder.Services.AddSingleton<SessionFolders>();
+builder.Services.AddSingleton<SessionAttachments>();
 builder.Services.AddSingleton<SessionRunner>();
 builder.Services.AddSingleton<AppTunnel>();
 builder.Services.AddSingleton<DevProcesses>();
