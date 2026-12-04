@@ -43,7 +43,7 @@ const TOOLS: { id: Tool; label: TranslationKey }[] = [
   { id: "files", label: "tools.files" },
 ]
 const PER_WORKER: Tool[] = ["terminals", "files"]
-const ALL = "all"
+export const ALL = "all"
 
 function Terminal({ process: p }: { process: Process }) {
   const { t } = useTranslation()
@@ -138,7 +138,7 @@ function Terminal({ process: p }: { process: Process }) {
   )
 }
 
-function Terminals({ processes }: { processes: Process[] }) {
+export function Terminals({ processes }: { processes: Process[] }) {
   const { t } = useTranslation()
   if (processes.length === 0)
     return (
@@ -148,7 +148,8 @@ function Terminals({ processes }: { processes: Process[] }) {
     )
 
   return (
-    <div className="grid h-full auto-cols-[minmax(18rem,1fr)] grid-flow-col divide-x overflow-x-auto">
+    // Side by side; on a phone below each other, each a screen's half at least.
+    <div className="grid h-full auto-cols-[minmax(18rem,1fr)] grid-flow-col divide-x overflow-x-auto max-md:grid-flow-row max-md:auto-rows-[minmax(50%,1fr)] max-md:divide-x-0 max-md:divide-y max-md:overflow-x-hidden max-md:overflow-y-auto">
       {processes.map((p) => (
         <Terminal key={p.id} process={p} />
       ))}
@@ -156,7 +157,7 @@ function Terminals({ processes }: { processes: Process[] }) {
   )
 }
 
-function Files({ workerId }: { workerId: string }) {
+export function Files({ workerId }: { workerId: string }) {
   const { t } = useTranslation()
   const { checkouts, projects, workers, files } = useWorkspace()
   const choices = checkouts.filter(
@@ -175,8 +176,9 @@ function Files({ workerId }: { workerId: string }) {
     )
 
   return (
-    <div className="flex h-full min-h-0">
-      <div className="flex w-64 shrink-0 flex-col border-r">
+    // The list beside the file; on a phone the file below the list.
+    <div className="flex h-full min-h-0 max-md:flex-col">
+      <div className="flex w-64 shrink-0 flex-col border-r max-md:min-h-0 max-md:w-full max-md:flex-1 max-md:border-r-0">
         <div className="p-2">
           <Select
             value={current.id}
@@ -219,7 +221,7 @@ function Files({ workerId }: { workerId: string }) {
           ))}
         </ul>
       </div>
-      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
+      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-sm text-muted-foreground max-md:flex-none max-md:border-t">
         {file ? (
           <>
             <FileText className="size-5" />
@@ -237,13 +239,58 @@ function Files({ workerId }: { workerId: string }) {
 }
 
 /** Session or Apps of the session in front, with its conversation for the activity and the ports it mentioned. */
-function OfSession({ tool, session }: { tool: Tool; session: Session }) {
+export function OfSession({
+  tool,
+  session,
+}: {
+  tool: "session" | "apps"
+  session: Session
+}) {
   const messages = useMessages(session.id).data ?? []
   return tool === "apps" ? (
     <SessionApps session={session} messages={messages} />
   ) : (
     <SessionInfo session={session} messages={messages} />
   )
+}
+
+/** Whose terminals and files: all workers, or one. */
+export function WorkerSelect({
+  value,
+  onValueChange,
+  className,
+}: {
+  value: string
+  onValueChange: (workerId: string) => void
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const { workers } = useWorkspace()
+  return (
+    <Select value={value} onValueChange={onValueChange}>
+      <SelectTrigger
+        size="sm"
+        className={cn("h-6 w-28 text-xs sm:w-36", className)}
+        aria-label={t("tools.worker")}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={ALL}>{t("tools.allWorkers")}</SelectItem>
+        {workers.map((w) => (
+          <SelectItem key={w.id} value={w.id} disabled={!w.online}>
+            {w.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
+/** Processes on one worker, or on all ("all"). */
+export function useWorkerProcesses(workerId: string) {
+  const { processes } = useWorkspace()
+  return processes.filter((p) => workerId === ALL || p.workerId === workerId)
 }
 
 export function ToolPanel({
@@ -254,14 +301,12 @@ export function ToolPanel({
   onCollapsedChange: (collapsed: boolean) => void
 }) {
   const { t } = useTranslation()
-  const { workers, processes, sessions, panes, focusedPaneId } = useWorkspace()
+  const { sessions, panes, focusedPaneId } = useWorkspace()
   const [tool, setTool] = useState<Tool>("session")
   const pane = panes.find((p) => p.id === focusedPaneId)
   const front = sessions.find((s) => s.id === pane?.active)
   const [workerId, setWorkerId] = useState(ALL)
-  const shown = processes.filter(
-    (p) => workerId === ALL || p.workerId === workerId
-  )
+  const shown = useWorkerProcesses(workerId)
 
   return (
     <section
@@ -296,23 +341,7 @@ export function ToolPanel({
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {!collapsed && PER_WORKER.includes(tool) && (
-            <Select value={workerId} onValueChange={setWorkerId}>
-              <SelectTrigger
-                size="sm"
-                className="h-6 w-28 text-xs sm:w-36"
-                aria-label={t("tools.worker")}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>{t("tools.allWorkers")}</SelectItem>
-                {workers.map((w) => (
-                  <SelectItem key={w.id} value={w.id} disabled={!w.online}>
-                    {w.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <WorkerSelect value={workerId} onValueChange={setWorkerId} />
           )}
           <Button
             variant="ghost"

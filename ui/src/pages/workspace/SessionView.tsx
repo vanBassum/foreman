@@ -284,7 +284,14 @@ function Composer({
   )
 }
 
-export function SessionView({ session }: { session: Session }) {
+export function SessionView({
+  session,
+  header = true,
+}: {
+  session: Session
+  /** Without its own heading: on a phone the page's bar names the session, and Info has the rest. */
+  header?: boolean
+}) {
   const { t } = useTranslation()
   const { projects, checkouts, workers } = useWorkspace()
   const project = projects.find((p) => p.id === session.projectId)
@@ -301,38 +308,58 @@ export function SessionView({ session }: { session: Session }) {
     list.current?.scrollTo({ top: list.current.scrollHeight })
   }, [count, session.status])
 
+  // When the list gets shorter (a phone's keyboard comes up), the newest
+  // message stays in view, unless the user had scrolled up to read.
+  const atBottom = useRef(true)
+  useEffect(() => {
+    const el = list.current
+    if (!el) return
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) el.scrollTop = el.scrollHeight
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-2">
-          <h2 className="mr-auto flex min-w-0 items-baseline gap-1.5">
-            <span className="truncate font-semibold">{project?.name}</span>
-            <span className="truncate text-sm text-muted-foreground">
-              / {session.title}
-            </span>
-          </h2>
-          {checkout && (
-            <Chip icon={<GitBranch />} mono>
-              {checkout.branch}
-            </Chip>
-          )}
-          {worker && (
-            <Chip
-              icon={<Monitor />}
-              title={worker.online ? undefined : t("workspace.workerOffline")}
-            >
-              <span className={cn(!worker.online && "text-muted-foreground")}>
-                {worker.name}
+        {header && (
+          <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-2">
+            <h2 className="mr-auto flex min-w-0 items-baseline gap-1.5">
+              <span className="truncate font-semibold">{project?.name}</span>
+              <span className="truncate text-sm text-muted-foreground">
+                / {session.title}
               </span>
-            </Chip>
-          )}
-          <ContextMeter session={session} />
-          <StatusBadge status={session.status} />
-        </div>
+            </h2>
+            {checkout && (
+              <Chip icon={<GitBranch />} mono>
+                {checkout.branch}
+              </Chip>
+            )}
+            {worker && (
+              <Chip
+                icon={<Monitor />}
+                title={worker.online ? undefined : t("workspace.workerOffline")}
+              >
+                <span className={cn(!worker.online && "text-muted-foreground")}>
+                  {worker.name}
+                </span>
+              </Chip>
+            )}
+            <ContextMeter session={session} />
+            <StatusBadge status={session.status} />
+          </div>
+        )}
 
         <div
           ref={list}
-          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4"
+          onScroll={(e) => {
+            const el = e.currentTarget
+            atBottom.current =
+              el.scrollHeight - el.scrollTop - el.clientHeight < 48
+          }}
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4 max-md:px-3"
         >
           {messages.data ? (
             <>
@@ -353,7 +380,8 @@ export function SessionView({ session }: { session: Session }) {
           )}
         </div>
 
-        <div className="flex shrink-0 flex-col gap-2 p-3 pt-0">
+        {/* Clear of a phone's home indicator. */}
+        <div className="flex shrink-0 flex-col gap-2 p-3 pt-0 pb-[max(--spacing(3),env(safe-area-inset-bottom))]">
           <WaitingCard key={`wait-${session.id}`} session={session} />
           <Composer
             key={`compose-${session.id}`}

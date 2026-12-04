@@ -1,12 +1,14 @@
 import { Fragment, useState } from "react"
 import { usePanelRef } from "react-resizable-panels"
 
+import { useIsMobile } from "@/hooks/use-mobile"
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable"
 
+import { MobileWorkspace } from "./MobileWorkspace"
 import { SessionPane } from "./SessionPane"
 import { ToolPanel } from "./ToolPanel"
 import { useWorkspace } from "./WorkspaceProvider"
@@ -17,9 +19,14 @@ const TOOL_BAR = 37
 /**
  * The start screen: open sessions on top, side by side, and the workers'
  * terminals and files below. Every boundary can be dragged; the
- * bottom panel folds down to its bar.
+ * bottom panel folds down to its bar. A phone gets one session at a time,
+ * with tabs instead.
  */
 export default function WorkspacePage() {
+  return useIsMobile() ? <MobileWorkspace /> : <SplitWorkspace />
+}
+
+function SplitWorkspace() {
   const { panes } = useWorkspace()
   const tools = usePanelRef()
   const [toolsCollapsed, setToolsCollapsed] = useState(false)
