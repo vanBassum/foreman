@@ -21,6 +21,7 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
     private readonly Func<DateTime> _now = clock ?? (() => DateTime.UtcNow);
     private readonly List<string> _steps = [];
     private DateTime _firstStepAt;
+    private IReadOnlyList<UsageWindow> _usage = [];
 
     public string? SessionId { get; private set; }
 
@@ -33,6 +34,14 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
 
     /// <summary>How many tokens the model holds, as the result reports it.</summary>
     public int? ContextWindow { get; private set; }
+
+    /// <summary>The subscription's usage limits a rate_limit_event told since the last call; empty when none came.</summary>
+    public IReadOnlyList<UsageWindow> TakeUsage()
+    {
+        var usage = _usage;
+        _usage = [];
+        return usage;
+    }
 
     /// <summary>Takes one line of output; returns the messages to post now.</summary>
     public IReadOnlyList<AgentMessage> Read(string line)
@@ -84,6 +93,10 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
                             break;
                     }
                 }
+                break;
+
+            case "rate_limit_event" when UsageParser.FromEvent(root, new DateTimeOffset(_now(), TimeSpan.Zero)) is { Count: > 0 } windows:
+                _usage = windows;
                 break;
 
             case "result":

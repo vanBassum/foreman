@@ -83,6 +83,15 @@ Projects, their git repositories, workers, checkouts and coding-agent sessions l
 - **How many sessions run at once** on a worker is its owner's to set (**Settings → Workers**, or `set_worker_limit`), 1 to 8. Without it, the worker's own `Capacity` holds (2 unless configured). The limit counts from the worker's next poll: a lower one lets running sessions finish and keeps the rest queued, a higher one lets more in. Foreman holds it when it hands out work: a poll locks its worker's row until it has counted what runs and taken what fits, so two polls at once never fill the same place. A waiting session holds its place.
 - The UI polls `GET /api/workspace` every 5 seconds and an open session's messages every 3 seconds.
 
+## Claude usage
+
+The menu's foot shows how much of your Claude subscription's limits is used, as each of your workers reads it from its own Claude Code: the session (five hours), the week of all models, and a model's own week where the plan has one, each with its percentage, its reset and when it was read. A popover has the details; with several workers you pick one, since each may be signed in with another account: percentages are never added up.
+
+- **Only what Claude Code says.** The daemon asks Claude Code's `/usage` (a local command: no model call, nothing paid) and takes the `rate_limit_event` that comes along with a turn (see `daemon/README.md`). Nothing is estimated from tokens, and no credentials leave the worker.
+- **Private to the worker's owner.** `GET /api/workers/usage` gives the user's own workers only. A worker lent to a project runs on its owner's account: its usage is in neither the workspace nor MCP, and project members never see it.
+- **Shown as it is.** A reading over 30 minutes old is marked stale; a window that started over since it was read shows no percentage until it is read again; a worker that reports nothing, or whose Claude Code gives no limits (an API key, an old version), says so.
+- Kept in memory only: the daemon sends its last reading with every poll.
+
 ## Apps on workers
 
 What an agent starts on a worker (a dev server on `localhost:5173`) opens in your browser through Foreman, without opening anything on the worker's network:

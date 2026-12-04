@@ -81,9 +81,12 @@ public sealed class ForemanClient(HttpClient http)
         return error == "authorization_pending" ? null : throw new InvalidOperationException($"Pairing failed: {error ?? response.StatusCode.ToString()}.");
     }
 
-    /// <summary>Asks for work, and tells which sessions run and which processes there are.</summary>
-    public Task<PollResult> Poll(int capacity, IReadOnlyCollection<Guid> running, IReadOnlyList<DevProcessReport> processes, CancellationToken ct) =>
-        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes }, ct);
+    /// <summary>
+    /// Asks for work, and tells which sessions run, which processes there are,
+    /// and the subscription's usage limits as last known (for the owner alone).
+    /// </summary>
+    public Task<PollResult> Poll(int capacity, IReadOnlyCollection<Guid> running, IReadOnlyList<DevProcessReport> processes, UsageReport? usage, CancellationToken ct) =>
+        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes, usage }, ct);
 
     public Task<Checkout> ReportCheckout(Guid sessionId, string path, string branch, CancellationToken ct) =>
         Send<Checkout>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/checkout", new { path, branch }, ct);
