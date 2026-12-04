@@ -1,0 +1,97 @@
+name: UI
+
+# Every pull request and every push to main that touches ui/: lint, typecheck
+# and the Vite build run inside the Docker build (Dockerfile stage `build`),
+# so the PR's code never runs on the runner itself.
+# A push to main then publishes one image, tagged with the commit it was built
+# from: ghcr.io/babaprojects/foreman-ui:sha-<12 hex>, plus the moving alias `main`.
+
+on:
+  push:
+    branches: [main]
+    paths: ["ui/**", ".github/workflows/ui.yml"]
+  pull_request:
+    paths: ["ui/**", ".github/workflows/ui.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/babaprojects/foreman-ui
+
+jobs:
+  build:
+    runs-on: [self-hosted, strato]
+    # A hung restore or build must not hold the runner for GitHub's 6-hour default.
+    timeout-minutes: 45
+    # A newer push supersedes a build still running for the same ref.
+    concurrency:
+      group: ui-${{ github.ref }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Lint, typecheck and build
+        uses: docker/build-push-action@v6
+        with:
+          context: ui
+          target: build
+          push: false
+
+      - name: Compute the image tag
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: build_info
+        run: echo "tag=sha-$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A sha tag is written once. Re-running the workflow for a commit that is
+      # already published must not swap the image under a pin the stack may run.
+      - name: Refuse to overwrite an existing sha tag
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: exists
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:${{ steps.build_info.outputs.tag }}" >/dev/null 2>&1; then
+            echo "$IMAGE:${{ steps.build_info.outputs.tag }} already exists; not rebuilding it."
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute image labels
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+
+      - name: Build and publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.exists.outputs.found != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ui
+          target: final
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.build_info.outputs.tag }}
+            ${{ env.IMAGE }}:main
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Summary
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: echo "### $IMAGE:${{ steps.build_info.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"

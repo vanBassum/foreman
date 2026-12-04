@@ -1,0 +1,50 @@
+import { useEffect } from "react"
+import { useTranslation } from "react-i18next"
+import { Link, Outlet, useLocation } from "react-router-dom"
+
+import { AppLogo } from "@/components/AppLogo"
+import {
+  SidebarInset,
+  SidebarProvider,
+  SidebarTrigger,
+  useSidebar,
+} from "@/components/ui/sidebar"
+
+import { MainSidebar } from "./MainSidebar"
+
+/**
+ * On a phone the menu is a drawer: this bar opens it, and it closes again
+ * once you have gone somewhere.
+ */
+function MobileBar() {
+  const { t } = useTranslation()
+  const { pathname, search } = useLocation()
+  const { setOpenMobile } = useSidebar()
+
+  useEffect(() => setOpenMobile(false), [pathname, search, setOpenMobile])
+
+  return (
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b px-2 md:hidden">
+      <SidebarTrigger aria-label={t("rail.menu")} className="size-9" />
+      <Link to="/" className="flex items-center gap-2 font-semibold">
+        <AppLogo />
+        {t("app.name")}
+      </Link>
+    </header>
+  )
+}
+
+/** The menu beside the page (as shadcn sidebar-07); the page scrolls within itself. */
+export function AppShell() {
+  return (
+    <SidebarProvider className="h-svh overflow-hidden">
+      <MainSidebar />
+      <SidebarInset className="min-h-0 overflow-hidden">
+        <MobileBar />
+        <Outlet />
+      </SidebarInset>
+    </SidebarProvider>
+  )
+}
+
+export default AppShell

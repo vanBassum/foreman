@@ -1,0 +1,7 @@
+# Editors
+.vs/
+.vscode/
+.idea/
+
+# Local secrets and development setup
+.env

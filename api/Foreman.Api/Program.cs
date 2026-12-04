@@ -1,0 +1,64 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using Foreman.Api.Auth;
+using Foreman.Api.Data;
+using Foreman.Api.Endpoints;
+using Foreman.Api.Mcp;
+using Foreman.Api.Security;
+
+var builder = WebApplication.CreateBuilder(args);
+var config = builder.Configuration;
+
+builder.WebHost.ConfigureKestrel(o => o.AddServerHeader = false);
+
+builder.Services.AddDbContext<ForemanDbContext>(o => o.UseNpgsql(config.GetConnectionString("Foreman")));
+builder.Services.AddDataProtection()
+    .SetApplicationName("foreman")
+    .PersistKeysToDbContext<ForemanDbContext>();
+builder.Services.AddSingleton(TimeProvider.System);
+
+builder.Services.AddForemanForwardedHeaders(config);
+builder.Services.AddForemanRateLimiting();
+builder.Services.AddForemanAuth(config, builder.Environment);
+builder.Services.AddForemanMcp(config);
+builder.Services.ConfigureHttpJsonOptions(o =>
+    o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)));
+builder.Services.AddProblemDetails();
+builder.Services.AddOpenApi();
+
+var app = builder.Build();
+
+if (config.GetValue("Database:MigrateOnStartup", false))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    await scope.ServiceProvider.GetRequiredService<ForemanDbContext>().Database.MigrateAsync();
+}
+
+app.UseForwardedHeaders();
+if (!app.Environment.IsDevelopment())
+{
+    app.UseExceptionHandler();
+    app.UseHsts();
+}
+app.UseMiddleware<SecurityHeadersMiddleware>();
+app.UseRouting();
+app.UseRateLimiter();
+app.UseMiddleware<CsrfProtectionMiddleware>();
+app.UseAuthentication();
+app.UseAuthorization();
+
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi("/api/openapi/{documentName}.json").AllowAnonymous();
+}
+
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous().ExcludeFromDescription();
+app.MapAuthEndpoints();
+app.MapUserEndpoints();
+app.MapForemanMcp();
+
+app.Run();
+
+public partial class Program;
