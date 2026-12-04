@@ -16,11 +16,16 @@ public sealed record WhoAmIInfo(Guid Id, string Email, string Name, bool IsAdmin
 /// <summary>A port a process listens on, and the link that opens it in the user's browser through Foreman.</summary>
 public sealed record AppDto(int Port, string Url);
 
-/// <summary>A process without its output (process_output reads that).</summary>
+/// <summary>
+/// A process of a project without its output (process_output reads that).
+/// <see cref="SessionId"/>: the session whose folder it runs in; null for the
+/// project's own folder on the worker.
+/// </summary>
 public sealed record ProcessInfoDto(
     Guid Id,
     Guid WorkerId,
-    Guid SessionId,
+    Guid ProjectId,
+    Guid? SessionId,
     string Name,
     string Command,
     string Directory,
@@ -93,7 +98,7 @@ public sealed class ForemanTools(
     }
 
     private ProcessInfoDto ToInfo(ProcessDto p) => new(
-        p.Id, p.WorkerId, p.SessionId, p.Name, p.Command, p.Directory, p.Status, p.ExitCode,
+        p.Id, p.WorkerId, p.ProjectId, p.SessionId, p.Name, p.Command, p.Directory, p.Status, p.ExitCode,
         p.Ports.Select(port => new AppDto(port, AppUrl(p.WorkerId, port))).ToList());
 
     /// <summary>The link the UI opens an app with (see ForwardingEndpoints): it signs the browser in on the app's host.</summary>
@@ -245,7 +250,7 @@ public sealed class ForemanTools(
             return new WorkerDetailDto(
                 found,
                 await workspace.ListCheckouts(acting, found.Id, ct),
-                (await workspace.ListProcesses(acting, null, found.Id, ct)).Select(ToInfo).ToList(),
+                (await workspace.ListProcesses(acting, null, null, found.Id, ct)).Select(ToInfo).ToList(),
                 sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed)).ToList());
         });
 
@@ -330,12 +335,20 @@ public sealed class ForemanTools(
     /* ------------------------------- processes ------------------------------ */
 
     [McpServerTool(Name = "list_processes", ReadOnly = true),
-     Description("The processes agents run on the user's workers (dev servers, APIs), with a link per port that opens the app in the user's browser. " +
+     Description("The processes agents run for projects on workers (dev servers, APIs, tools), with a link per port that opens the app in the user's browser. " +
+                 "They belong to a project, not to a session: every session of the project sees and manages them. " +
+                 "Most run in the project's own folder on the worker (main); one with a sessionId runs in that session's folder, on its branch. " +
                  "Agents start them; ask one with send_message for a new one.")]
     public Task<List<ProcessInfoDto>> ListProcesses(
-        [Description("Only the processes of this session.")] Guid? sessionId = null,
+        [Description("Only the processes of this project (id or name).")] string? project = null,
+        [Description("Only the processes running in this session's folder.")] Guid? sessionId = null,
         CancellationToken ct = default) =>
-        Run(async () => (await workspace.ListProcesses(Acting, sessionId, null, ct)).Select(ToInfo).ToList());
+        Run(async () =>
+        {
+            var acting = Acting;
+            Guid? projectId = project is null ? null : await workspace.ResolveProject(acting, project, ct);
+            return (await workspace.ListProcesses(acting, projectId, sessionId, null, ct)).Select(ToInfo).ToList();
+        });
 
     [McpServerTool(Name = "app_link", Destructive = false),
      Description("A link to a running app (a dev server of a process) that you can fetch or open in a browser yourself, to test it. " +

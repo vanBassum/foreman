@@ -174,7 +174,9 @@ public static class WorkerEndpoints
             {
                 var workerId = WorkerTokenHandler.GetWorkerId(http.User);
                 var result = await workers.Poll(workerId, input.Capacity, input.Running ?? [], ct);
-                return Results.Ok(result with { Commands = processes.Reported(workerId, input.Processes) });
+                var reported = input.Processes ?? [];
+                var projectOf = await workers.ProjectsOf(reported.Where(p => p.ProjectId is null && p.SessionId is not null).Select(p => p.SessionId!.Value), ct);
+                return Results.Ok(result with { Commands = processes.Reported(workerId, reported, projectOf) });
             })
             .WithName("Worker_Poll")
             .Produces<PollResultDto>();

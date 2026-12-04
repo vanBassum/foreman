@@ -58,7 +58,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         if (!string.IsNullOrWhiteSpace(options.Claude.Model)) arguments.AddRange(["--model", options.Claude.Model]);
         if (job.AgentSessionId is { } resume) arguments.AddRange(["--resume", resume]);
         // The session's long-running processes, through the daemon's own MCP server.
-        using var turnTools = tools.Open(job.SessionId, folder);
+        using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder, token => folders.PrepareProject(job, token)));
         arguments.AddRange(["--mcp-config", turnTools.ConfigPath]);
 
         logger.LogInformation("Session {Session}: Claude Code in {Folder}", job.SessionId, folder);
@@ -116,8 +116,10 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 .Append($". Each is a git worktree on the branch {branch}, made for this session only.");
         else
             context.Append("The project has no repositories yet: your working folder is empty.");
-        context.Append(" Start dev servers, APIs and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
-            .Append("they keep running after your turn, and the person gets a link in Foreman to every localhost address a process prints, to open and test it. ")
+        context.Append(" Start dev servers, APIs, tools and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
+            .Append("they belong to the project and keep running after your turn, other sessions of the project see them too, ")
+            .Append("and the person gets a link in Foreman to every localhost address a process prints, to open and test it. ")
+            .Append("They run in the project's folder on the main branch, unless you pass folder \"session\" to try your own branch. ")
             .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman.");
         if (job.Title is { Length: > 0 } title)
             context.Append($" The session's title is \"{title}\". When the work has clearly moved on from what it says (a quick question that grew into a feature, say), ")

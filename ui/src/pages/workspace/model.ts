@@ -112,13 +112,18 @@ export interface Workspace {
  * A long-running process on a worker (an API, a dev server) in a session's
  * folder. The daemon runs it; it keeps running after the agent's turn.
  */
+/**
+ * A long-running process of a project on a worker: in the project's own
+ * folder there (sessionId null), or in a session's folder, on its branch.
+ */
 export interface Process {
   id: string
   workerId: string
-  sessionId: string
+  projectId: string
+  sessionId: string | null
   name: string
   command: string
-  /** Relative to the session's folder; "." for the folder itself. */
+  /** Relative to the folder it runs in; "." for the folder itself. */
   directory: string
   status: "running" | "stopped" | "failed"
   exitCode: number | null

@@ -67,7 +67,7 @@
   "details.port": "Port, e.g. 5173",
   "details.open": "Open",
   "details.otherPort": "Other port",
-  "details.appsHint": "Dev servers the agent starts show here by themselves, and open through Foreman, for you only.",
+  "details.appsHint": "Dev servers the project's agents start show here by themselves, and open through Foreman, for the project's people only.",
   "details.processStarting": "starting, no address yet",
   "details.processStopped": "stopped",
   "details.processFailed": "stopped with an error",

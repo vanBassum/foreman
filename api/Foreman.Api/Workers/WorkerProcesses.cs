@@ -9,27 +9,35 @@ public enum ProcessStatus
     Failed,
 }
 
-/// <summary>A process as the daemon reports it in its poll.</summary>
+/// <summary>
+/// A process as the daemon reports it in its poll. <see cref="SessionId"/>:
+/// the session whose folder it runs in, null for the project's folder.
+/// Daemons before project processes send no <see cref="ProjectId"/>: it is
+/// then the session's project.
+/// </summary>
 public sealed record ProcessReportInput(
     Guid Id,
-    Guid SessionId,
+    Guid? SessionId,
     string? Name,
     string? Command,
     string? Directory,
     ProcessStatus Status,
     int? ExitCode,
     int[]? Ports,
-    string[]? Output);
+    string[]? Output,
+    Guid? ProjectId = null);
 
 /// <summary>
-/// A long-running process on a worker (a dev server, an API), in a session's
-/// folder. <see cref="Ports"/>: the localhost ports it printed, which open
-/// through Foreman (see Forwarding).
+/// A long-running process of a project on a worker (a dev server, an API, a
+/// tool): in the project's folder there, or in a session's folder
+/// (<see cref="SessionId"/>). <see cref="Ports"/>: the localhost ports it
+/// printed, which open through Foreman (see Forwarding).
 /// </summary>
 public sealed record ProcessDto(
     Guid Id,
     Guid WorkerId,
-    Guid SessionId,
+    Guid ProjectId,
+    Guid? SessionId,
     string Name,
     string Command,
     string Directory,
@@ -64,12 +72,21 @@ public sealed class WorkerProcesses(TimeProvider clock)
     private readonly ConcurrentDictionary<Guid, Report> _reports = new();
     private readonly ConcurrentDictionary<Guid, ConcurrentQueue<ProcessCommandDto>> _commands = new();
 
-    /// <summary>The daemon's report replaces the last one; returns what it is asked to do meanwhile.</summary>
-    public IReadOnlyList<ProcessCommandDto> Reported(Guid workerId, IEnumerable<ProcessReportInput>? processes)
+    /// <summary>
+    /// The daemon's report replaces the last one; returns what it is asked to
+    /// do meanwhile. <paramref name="projectOf"/>: the project of each session
+    /// a process without a project names. One of neither is left out.
+    /// </summary>
+    public IReadOnlyList<ProcessCommandDto> Reported(Guid workerId, IEnumerable<ProcessReportInput>? processes, IReadOnlyDictionary<Guid, Guid>? projectOf = null)
     {
-        var list = (processes ?? []).Take(MaxProcesses).Select(p => new ProcessDto(
+        Guid? Project(ProcessReportInput p) =>
+            p.ProjectId is { } id && id != Guid.Empty ? id
+            : p.SessionId is { } session && projectOf?.TryGetValue(session, out var project) == true ? project
+            : null;
+        var list = (processes ?? []).Take(MaxProcesses).Where(p => Project(p) is not null).Select(p => new ProcessDto(
             p.Id,
             workerId,
+            Project(p)!.Value,
             p.SessionId,
             Cut(p.Name, 60),
             Cut(p.Command, 2000),

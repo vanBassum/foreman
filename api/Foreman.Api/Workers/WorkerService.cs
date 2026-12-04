@@ -39,7 +39,8 @@ public sealed record WorkerJobDto(
     CheckoutDto? Checkout,
     string? AgentSessionId,
     IReadOnlyList<JobMessageDto> Messages,
-    string? Title = null);
+    string? Title = null,
+    Guid ProjectId = default);
 
 /// <summary><see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.</summary>
 public sealed record PollResultDto(
@@ -241,7 +242,16 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             checkout,
             session.AgentSessionId,
             messages.Select(m => new JobMessageDto(m.Id, From(m), m.Text)).ToList(),
-            session.Title);
+            session.Title,
+            project.Id);
+    }
+
+    /// <summary>The project of each of these sessions, for processes a daemon reports by session only.</summary>
+    public async Task<IReadOnlyDictionary<Guid, Guid>> ProjectsOf(IEnumerable<Guid> sessionIds, CancellationToken ct)
+    {
+        var ids = sessionIds.Distinct().ToList();
+        if (ids.Count == 0) return new Dictionary<Guid, Guid>();
+        return await db.AgentSessions.AsNoTracking().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.ProjectId, ct);
     }
 
     /// <summary>The daemon made the session's working folder.</summary>

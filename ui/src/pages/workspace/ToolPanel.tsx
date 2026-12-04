@@ -47,9 +47,12 @@ const ALL = "all"
 
 function Terminal({ process: p }: { process: Process }) {
   const { t } = useTranslation()
-  const { workers, sessions, actOnProcess } = useWorkspace()
+  const { workers, projects, sessions, actOnProcess } = useWorkspace()
   const output = useRef<HTMLPreElement>(null)
-  const session = sessions.find((s) => s.id === p.sessionId)
+  const project = projects.find((x) => x.id === p.projectId)
+  const session = p.sessionId
+    ? sessions.find((s) => s.id === p.sessionId)
+    : undefined
   const running = p.status === "running"
 
   // Follow the output, unless the user scrolled up to read.
@@ -66,6 +69,7 @@ function Terminal({ process: p }: { process: Process }) {
         <ProcessDot status={p.status} />
         <span className="min-w-0 truncate text-muted-foreground">
           {workers.find((w) => w.id === p.workerId)?.name}
+          {project && ` · ${project.name}`}
           {session && ` · ${session.title}`} /
         </span>
         <span className="shrink-0 font-medium">{p.name}</span>

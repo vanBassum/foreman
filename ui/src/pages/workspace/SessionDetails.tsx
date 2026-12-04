@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input"
 import { appUrl, mentionedPorts } from "./apps"
 import { ProcessDot } from "./ProcessBits"
 
-import type { Message, Session } from "./model"
+import type { Message, Process, Session } from "./model"
 import {
   ContextMeter,
   StartedBy,
@@ -174,7 +174,7 @@ export function SessionApps({
         <Apps
           workerId={worker.id}
           mine={worker.mine}
-          sessionId={session.id}
+          projectId={session.projectId}
           messages={messages}
         />
       ) : (
@@ -215,27 +215,32 @@ function AppLink({
 }
 
 /**
- * The apps of the session, opened through Foreman in a new tab: what its
- * processes listen on (the daemon reads their addresses from their output),
- * the localhost addresses the agent mentioned, and any other port.
+ * The apps of the session's project, opened through Foreman in a new tab:
+ * what its processes listen on (the daemon reads their addresses from their
+ * output), the localhost addresses the agent mentioned, and any other port.
  */
 function Apps({
   workerId,
   mine,
-  sessionId,
+  projectId,
   messages,
 }: {
   workerId: string
-  /** On someone else's worker only the session's processes open, not any port. */
+  /** On someone else's worker only the project's processes open, not any port. */
   mine: boolean
-  sessionId: string
+  projectId: string
   messages: Message[]
 }) {
   const { t } = useTranslation()
-  const { processes } = useWorkspace()
+  const { processes, sessions } = useWorkspace()
   const [port, setPort] = useState("")
   const [asking, setAsking] = useState(false)
-  const own = processes.filter((p) => p.sessionId === sessionId)
+  const own = processes.filter((p) => p.projectId === projectId)
+  // One in a session's folder runs that session's branch: say whose.
+  const label = (p: Process) => {
+    const session = p.sessionId && sessions.find((s) => s.id === p.sessionId)
+    return session ? `${p.name} · ${session.title}` : p.name
+  }
   const served = new Set(
     own.filter((p) => p.status === "running").flatMap((p) => p.ports)
   )
@@ -256,7 +261,7 @@ function Apps({
                   <AppLink
                     workerId={p.workerId}
                     port={listening}
-                    label={p.name}
+                    label={label(p)}
                   />
                 </li>
               ))
@@ -266,7 +271,7 @@ function Apps({
                 className="flex items-center gap-2 px-1 py-1 text-xs text-muted-foreground"
               >
                 <ProcessDot status={p.status} />
-                <span className="font-medium text-foreground">{p.name}</span>
+                <span className="font-medium text-foreground">{label(p)}</span>
                 <span className="truncate">
                   {p.status === "running"
                     ? t("details.processStarting")

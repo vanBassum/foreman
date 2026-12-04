@@ -64,6 +64,48 @@ public sealed class SessionFolders(DaemonOptions options, ILogger<SessionFolders
         return (folder, branch);
     }
 
+    /// <summary>The folder name of a project's own folder, beside its sessions' (whose names are 8 hex digits).</summary>
+    public const string ProjectFolderName = "main";
+
+    /// <summary>
+    /// The project's own folder, "&lt;work&gt;/&lt;project&gt;/main", where its
+    /// processes run: every repository on the head of its default branch,
+    /// detached, so nothing is committed there by accident. Each time, a
+    /// repository is brought to the latest of it, unless it has changes.
+    /// </summary>
+    public async Task<string> PrepareProject(Job job, CancellationToken ct)
+    {
+        var folder = Path.Combine(options.WorkDirectory, Slug(job.ProjectName), ProjectFolderName);
+        Directory.CreateDirectory(folder);
+        foreach (var repository in job.Repositories)
+        {
+            var target = Path.Combine(folder, repository.Name);
+            var gate = _locks.GetOrAdd(repository.Id, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(ct);
+            try
+            {
+                var clone = await Clone(repository, ct);
+                var head = await Succeeds(clone, ct, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD");
+                if (!Directory.Exists(target))
+                {
+                    if (head) await Git(clone, ct, "worktree", "add", "--detach", target, "origin/HEAD");
+                    else Directory.CreateDirectory(target);
+                }
+                else if (head && Path.Exists(Path.Combine(target, ".git")))
+                {
+                    var status = await Processes.Run("git", ["status", "--porcelain"], target, ct);
+                    if (status.ExitCode == 0 && status.Output.Trim().Length == 0)
+                        await Git(target, ct, "checkout", "--detach", "origin/HEAD");
+                }
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+        return folder;
+    }
+
     private async Task<string> Clone(Repository repository, CancellationToken ct)
     {
         var repos = Path.Combine(options.StateDirectory, "repos");

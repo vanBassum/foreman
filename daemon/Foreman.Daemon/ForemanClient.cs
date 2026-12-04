@@ -34,7 +34,12 @@ public sealed record Job(
     Checkout? Checkout,
     string? AgentSessionId,
     IReadOnlyList<JobMessage> Messages,
-    string? Title = null);
+    string? Title = null,
+    Guid ProjectId = default)
+{
+    /// <summary>The project's id; a Foreman from before it was sent gives the session's, so each session is a project of its own.</summary>
+    public Guid Project => ProjectId == Guid.Empty ? SessionId : ProjectId;
+}
 
 /// <summary>What the person asked for in the UI: "stop", "restart" or "remove" a process.</summary>
 public sealed record ProcessCommand(Guid ProcessId, string Action);

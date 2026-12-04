@@ -6,6 +6,7 @@ public sealed class DevProcessesTests : IDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("foreman-dev-").FullName;
     private readonly DevProcesses _processes = new(NullLogger<DevProcesses>.Instance);
+    private readonly Guid _project = Guid.NewGuid();
     private readonly Guid _session = Guid.NewGuid();
 
     public void Dispose()
@@ -55,16 +56,16 @@ public sealed class DevProcessesTests : IDisposable
     [Fact]
     public async Task A_dev_server_keeps_running_shows_its_port_and_stops_when_asked()
     {
-        var process = _processes.Start(_session, _folder, "ui", Server(5199));
+        var process = _processes.Start(_project, null, _folder, "ui", Server(5199));
         await Until(() => process.Ports.Contains(5199));
         Assert.Equal(DevProcessStatus.Running, process.Status);
 
         var report = Assert.Single(_processes.Report());
-        Assert.Equal((process.Id, _session, "ui", "."), (report.Id, report.SessionId, report.Name, report.Directory));
+        Assert.Equal((process.Id, _project, (Guid?)null, "ui", "."), (report.Id, report.ProjectId, report.SessionId, report.Name, report.Directory));
         Assert.Contains(report.Output, l => l.Contains("http://localhost:5199/"));
 
         // The same name again is a restart: same id, new command.
-        var again = _processes.Start(_session, _folder, "UI", Server(5198));
+        var again = _processes.Start(_project, null, _folder, "UI", Server(5198));
         Assert.Same(process, again);
         await Until(() => process.Ports.Contains(5198));
         Assert.DoesNotContain(5199, process.Ports);
@@ -78,10 +79,25 @@ public sealed class DevProcessesTests : IDisposable
     [Fact]
     public async Task A_process_that_ends_with_an_error_shows_as_failed()
     {
-        var process = _processes.Start(_session, _folder, "build", "exit 3");
+        var process = _processes.Start(_project, _session, _folder, "build", "exit 3");
         await Until(() => process.Status != DevProcessStatus.Running);
         Assert.Equal(DevProcessStatus.Failed, process.Status);
         Assert.Equal(3, process.ExitCode);
+        Assert.Equal(_session, Assert.Single(_processes.List(_project)).SessionId);
         Assert.Empty(_processes.List(Guid.NewGuid()));
+    }
+
+    [Fact]
+    public async Task A_name_belongs_to_the_project_so_starting_it_in_another_folder_replaces_it()
+    {
+        var other = Directory.CreateDirectory(Path.Combine(_folder, "other")).FullName;
+        var first = _processes.Start(_project, _session, _folder, "tool", "exit 0");
+        await Until(() => first.Status != DevProcessStatus.Running);
+
+        var second = _processes.Start(_project, null, other, "tool", "exit 0");
+        Assert.NotSame(first, second);
+        Assert.Same(second, Assert.Single(_processes.List(_project)));
+        Assert.Same(second, _processes.Find(_project, "TOOL"));
+        Assert.Null(second.SessionId);
     }
 }

@@ -224,14 +224,22 @@ public class McpTests : IDisposable
         var p = await Join("ann@example.com");
         var token = await Connect(p);
         var workerId = await AddWorker(p, "dev-01");
-        await Tool(token, "create_project", new { name = "SourFace" });
+        var projectId = (await Tool(token, "create_project", new { name = "SourFace" }))!["id"]!.GetValue<Guid>();
+        await Tool(token, "create_project", new { name = "Other" });
         var sessionId = (await Tool(token, "start_session", new { project = "SourFace", message = "Go." }))!["id"]!.GetValue<Guid>();
         var processId = Guid.NewGuid();
         var processes = _factory.Services.GetRequiredService<Foreman.Api.Workers.WorkerProcesses>();
-        processes.Reported(workerId, [new(processId, sessionId, "ui", "npm run dev", "ui", Foreman.Api.Workers.ProcessStatus.Running, null, [5173],
-            [.. Enumerable.Range(1, 150).Select(i => $"line {i}")])]);
+        processes.Reported(workerId, [
+            new(processId, sessionId, "ui", "npm run dev", "ui", Foreman.Api.Workers.ProcessStatus.Running, null, [5173],
+                [.. Enumerable.Range(1, 150).Select(i => $"line {i}")], projectId),
+            // In the project's own folder: of no session.
+            new(Guid.NewGuid(), null, "api", "dotnet run", ".", Foreman.Api.Workers.ProcessStatus.Running, null, [], [], projectId),
+        ]);
 
+        Assert.Equal(2, (await Tool(token, "list_processes", new { project = "SourFace" }))!.AsArray().Count);
+        Assert.Empty((await Tool(token, "list_processes", new { project = "Other" }))!.AsArray());
         var listed = Assert.Single((await Tool(token, "list_processes", new { sessionId }))!.AsArray())!;
+        Assert.Equal(projectId, listed["projectId"]!.GetValue<Guid>());
         var app = Assert.Single(listed["apps"]!.AsArray())!;
         Assert.Equal($"{ForemanApiFactory.Origin}/api/forward/open?worker={workerId}&port=5173", app["url"]!.GetValue<string>());
         Assert.Null(listed["output"]);
@@ -257,7 +265,7 @@ public class McpTests : IDisposable
         Assert.Contains("process_not_found", await ToolError(bobs, "app_link", new { processId }));
         _factory.Clock.Advance(Foreman.Api.Forwarding.Forwarding.AppLinkLifetime + TimeSpan.FromSeconds(1));
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(link)).StatusCode);
-        processes.Reported(workerId, [new(processId, sessionId, "ui", "npm run dev", "ui", Foreman.Api.Workers.ProcessStatus.Running, null, [5173], [])]);
+        processes.Reported(workerId, [new(processId, sessionId, "ui", "npm run dev", "ui", Foreman.Api.Workers.ProcessStatus.Running, null, [5173], [], projectId)]);
 
         await Tool(token, "restart_process", new { processId });
         var commands = processes.Reported(workerId, []);

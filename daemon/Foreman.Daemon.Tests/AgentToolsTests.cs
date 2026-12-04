@@ -63,9 +63,11 @@ public sealed class AgentToolsTests : IAsyncLifetime
     public async Task A_turn_starts_a_dev_server_through_the_tools_and_its_token_dies_with_the_turn()
     {
         var session = Guid.NewGuid();
+        var project = Guid.NewGuid();
         var folder = Directory.CreateDirectory(Path.Combine(_work, "s1")).FullName;
+        var main = Directory.CreateDirectory(Path.Combine(_work, "main")).FullName;
         string url, token;
-        using (var tools = _server.Open(session, folder))
+        using (var tools = _server.Open(new AgentTurn(session, project, folder, _ => Task.FromResult(main))))
         {
             (url, token) = Read(tools);
 
@@ -81,8 +83,16 @@ public sealed class AgentToolsTests : IAsyncLifetime
             Assert.Contains("http://localhost:5197/", text);
             Assert.Contains("running", text);
 
-            var process = Assert.Single(_processes.List(session));
-            Assert.Equal(folder, process.Directory);
+            // By default in the project's folder, for every session of the project.
+            var process = Assert.Single(_processes.List(project));
+            Assert.Equal(main, process.Directory);
+            Assert.Null(process.SessionId);
+
+            // In the session's own folder when asked.
+            var own = await Call(url, token, "tools/call", new { name = "start_process", arguments = new { name = "branch", command = "echo hi", folder = "session" } });
+            Assert.Contains("\"session\"", own.Result!["content"]![0]!["text"]!.GetValue<string>());
+            var branch = _processes.Find(project, "branch")!;
+            Assert.Equal((folder, (Guid?)session), (branch.Directory, branch.SessionId));
 
             // Outside its folder: refused, as a tool error the agent reads.
             var outside = await Call(url, token, "tools/call", new { name = "start_process", arguments = new { name = "x", command = "echo", directory = ".." } });

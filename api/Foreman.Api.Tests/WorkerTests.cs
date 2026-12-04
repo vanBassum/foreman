@@ -330,6 +330,46 @@ public sealed class WorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_process_of_the_projects_own_folder_shows_for_every_member_and_no_one_else()
+    {
+        var ann = await SignIn("ann@example.com");
+        var bob = await SignIn("bob@example.com");
+        var cid = await SignIn("cid@example.com");
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", ann, new { name = "Game" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "bob@example.com" }));
+        var token = await Pair(ann);
+        var session = await Read<SessionDto>(await Ui(HttpMethod.Post, "/api/sessions", ann, new { projectId = project.Id, message = "Run it." }));
+        var job = Assert.Single((await Poll(token)).Jobs);
+        Assert.Equal(project.Id, job.ProjectId);
+        await Read<PollResultDto>(await Daemon("/api/worker/poll", token, new
+        {
+            capacity = 2,
+            running = new[] { session.Id },
+            processes = new[]
+            {
+                new
+                {
+                    id = Guid.NewGuid(), projectId = (Guid?)project.Id, sessionId = (Guid?)null, name = "tool", command = "python serve.py", directory = ".",
+                    status = "running", exitCode = (int?)null, ports = new[] { 8000 }, output = Array.Empty<string>(),
+                },
+                // Of neither a project nor a session: left out.
+                new
+                {
+                    id = Guid.NewGuid(), projectId = (Guid?)null, sessionId = (Guid?)null, name = "stray", command = "x", directory = ".",
+                    status = "running", exitCode = (int?)null, ports = Array.Empty<int>(), output = Array.Empty<string>(),
+                },
+            },
+        }));
+
+        var process = Assert.Single((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Processes);
+        Assert.Equal((project.Id, (Guid?)null, "tool"), (process.ProjectId, process.SessionId, process.Name));
+        Assert.Equal(process.Id, Assert.Single((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", bob))).Processes).Id);
+        Assert.Equal(HttpStatusCode.Redirect, (await Ui(HttpMethod.Get, $"/api/forward/open?worker={process.WorkerId}&port=8000", bob)).StatusCode);
+        Assert.Empty((await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", cid))).Processes);
+        Assert.Equal(HttpStatusCode.NotFound, (await Ui(HttpMethod.Get, $"/api/forward/open?worker={process.WorkerId}&port=8000", cid)).StatusCode);
+    }
+
+    [Fact]
     public async Task A_member_opens_only_the_projects_apps_on_anothers_worker()
     {
         var ann = await SignIn("ann@example.com");

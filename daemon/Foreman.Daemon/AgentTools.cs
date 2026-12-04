@@ -13,14 +13,17 @@ using ModelContextProtocol.Server;
 
 namespace Foreman.Daemon;
 
-/// <summary>A turn of a session that may use the tools: its folder, by its token.</summary>
-public sealed record AgentTurn(Guid SessionId, string Folder);
+/// <summary>
+/// A turn of a session that may use the tools, by its token: the session's
+/// own folder, and the project's folder, made ready when first asked for.
+/// </summary>
+public sealed record AgentTurn(Guid SessionId, Guid ProjectId, string Folder, Func<CancellationToken, Task<string>> ProjectFolder);
 
 /// <summary>
 /// The tools the daemon gives Claude Code: an MCP server on 127.0.0.1 (a free
-/// port), for managing the session's long-running processes. Each turn gets a
-/// token of its own, in an MCP configuration file Claude Code is started with;
-/// the token reaches only that session's processes.
+/// port), for managing the project's long-running processes and naming the
+/// session. Each turn gets a token of its own, in an MCP configuration file
+/// Claude Code is started with; the token reaches only that project's processes.
 /// </summary>
 public sealed class AgentToolServer(DevProcesses processes, DaemonOptions options, ForemanClient client, ILogger<AgentToolServer> logger) : IHostedService
 {
@@ -79,11 +82,12 @@ public sealed class AgentToolServer(DevProcesses processes, DaemonOptions option
     /// Lets one turn use the tools: writes the MCP configuration Claude Code is
     /// started with (--mcp-config) and returns its path. Dispose to end it.
     /// </summary>
-    public TurnTools Open(Guid sessionId, string folder)
+    public TurnTools Open(AgentTurn turn)
     {
         if (Url is null) throw new InvalidOperationException("The tool server has not started.");
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        _turns[token] = new AgentTurn(sessionId, folder);
+        _turns[token] = turn;
+        var sessionId = turn.SessionId;
 
         var directory = Path.Combine(options.StateDirectory, "mcp");
         Directory.CreateDirectory(directory);
@@ -118,10 +122,11 @@ public sealed class TurnTools(string configPath, Action close) : IDisposable
     public void Dispose() => close();
 }
 
-/// <summary>A process as the agent reads it.</summary>
+/// <summary>A process as the agent reads it. <see cref="Folder"/>: "project", or "session" for one in a session's own folder.</summary>
 public sealed record ProcessInfo(
     string Name,
     string Command,
+    string Folder,
     string Directory,
     string Status,
     int? ExitCode,
@@ -132,10 +137,12 @@ public sealed record ProcessInfo(
 public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes, ForemanClient client)
 {
     public const string Instructions =
-        "Long-running processes of this session: dev servers, APIs, watchers. " +
+        "Long-running processes of the project: dev servers, APIs, tools, watchers. They belong to the project, " +
+        "not to your session: every session of the project sees and manages them, by name. " +
         "Start them with start_process instead of running them in the background yourself: " +
         "they keep running after your turn, you can read their output later, " +
-        "and the person gets a link in Foreman to every localhost address a process prints.";
+        "and the person gets a link in Foreman to every localhost address a process prints. " +
+        "One runs in the project's folder (the main branch of each repository) unless you ask for your session's own folder, to try your branch.";
 
     private const int StartWait = 15;
 
@@ -155,20 +162,35 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
     }
 
     [McpServerTool(Name = "start_process"),
-     Description("Starts a long-running process (a dev server, an API, a watcher) in your working folder, through the shell. " +
-                 "A process with the same name is stopped first, so this is also how to change its command. " +
+     Description("Starts a long-running process of the project (a dev server, an API, a tool, a watcher), through the shell. " +
+                 "By default in the project's folder, on the latest of each repository's main branch; with folder \"session\" in your own working folder, to try your branch. " +
+                 "A process of the project with the same name is stopped first, so this is also how to change its command. " +
                  "It keeps running after your turn. Waits a few seconds and returns its first output and the localhost addresses it printed. " +
                  "Let a server listen on localhost and print its address; do not let it open a browser.")]
     public async Task<ProcessInfo> StartProcess(
         [Description("A short name, e.g. \"ui\" or \"api\".")] string name,
         [Description("The command as you would type it, e.g. \"npm run dev\" or \"dotnet run\".")] string command,
-        [Description("A subfolder of your working folder to run it in, e.g. \"ui\". Leave out for the working folder itself.")] string? directory = null,
+        [Description("A subfolder to run it in, e.g. \"ui\" (a repository's folder). Leave out for the folder itself.")] string? directory = null,
+        [Description("\"project\" (the default): the project's folder, on main. \"session\": your own working folder, on your branch.")] string folder = "project",
         CancellationToken ct = default)
     {
+        var turn = Turn;
+        var own = folder.Trim().ToLowerInvariant() switch
+        {
+            "project" or "" => false,
+            "session" => true,
+            _ => throw new McpException("folder is \"project\" or \"session\"."),
+        };
         DevProcess process;
         try
         {
-            process = processes.Start(Turn.SessionId, Turn.Folder, name, command, directory);
+            var root = own ? turn.Folder : await turn.ProjectFolder(ct);
+            process = processes.Start(turn.ProjectId, own ? turn.SessionId : null, root, name, command, directory);
+        }
+        catch (InvalidOperationException e)
+        {
+            // Git could not bring the project's folder up to date.
+            throw new McpException(e.Message);
         }
         catch (ArgumentException e)
         {
@@ -185,7 +207,7 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
         return Info(process, 40);
     }
 
-    [McpServerTool(Name = "stop_process"), Description("Stops a process of this session.")]
+    [McpServerTool(Name = "stop_process"), Description("Stops a process of the project.")]
     public ProcessInfo StopProcess([Description("Its name.")] string name)
     {
         var process = Named(name);
@@ -194,7 +216,7 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
     }
 
     [McpServerTool(Name = "restart_process"),
-     Description("Restarts a process of this session with the same command, e.g. after a change it does not pick up itself, or so a build can replace files it holds.")]
+     Description("Restarts a process of the project with the same command and folder, e.g. after a change it does not pick up itself, or so a build can replace files it holds.")]
     public async Task<ProcessInfo> RestartProcess([Description("Its name.")] string name, CancellationToken ct = default)
     {
         var process = Named(name);
@@ -204,9 +226,9 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
         return Info(process, 40);
     }
 
-    [McpServerTool(Name = "list_processes", ReadOnly = true), Description("The processes of this session, running or not.")]
+    [McpServerTool(Name = "list_processes", ReadOnly = true), Description("The processes of the project on this machine, running or not.")]
     public IReadOnlyList<ProcessInfo> ListProcesses() =>
-        processes.List(Turn.SessionId).Select(p => Info(p, 0)).ToList();
+        processes.List(Turn.ProjectId).Select(p => Info(p, 0)).ToList();
 
     [McpServerTool(Name = "process_output", ReadOnly = true), Description("The last lines a process printed (stdout and stderr together).")]
     public ProcessInfo ProcessOutput(
@@ -215,11 +237,12 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
         Info(Named(name), Math.Clamp(lines, 1, DevProcesses.OutputLines));
 
     private DevProcess Named(string name) =>
-        processes.Find(Turn.SessionId, name) ?? throw new McpException($"This session has no process named \"{name}\". list_processes shows them.");
+        processes.Find(Turn.ProjectId, name) ?? throw new McpException($"The project has no process named \"{name}\". list_processes shows them.");
 
     private static ProcessInfo Info(DevProcess process, int lines) => new(
         process.Name,
         process.Command,
+        process.SessionId is null ? "project" : "session",
         process.RelativeDirectory,
         process.Status.ToString().ToLowerInvariant(),
         process.ExitCode,

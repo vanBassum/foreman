@@ -12,29 +12,35 @@ public enum DevProcessStatus
     Failed,
 }
 
-/// <summary>A process as Foreman sees it (api/Foreman.Api/Workers/WorkerProcesses.cs).</summary>
+/// <summary>
+/// A process as Foreman sees it (api/Foreman.Api/Workers/WorkerProcesses.cs).
+/// <see cref="SessionId"/>: the session whose own folder it runs in; null for the project's folder.
+/// </summary>
 public sealed record DevProcessReport(
     Guid Id,
-    Guid SessionId,
+    Guid? SessionId,
     string Name,
     string Command,
     string Directory,
     DevProcessStatus Status,
     int? ExitCode,
     IReadOnlyList<int> Ports,
-    IReadOnlyList<string> Output);
+    IReadOnlyList<string> Output,
+    Guid ProjectId);
 
 /// <summary>
-/// The long-running processes of the sessions on this machine: a dev server,
-/// an API, a watcher. They belong to a session's folder, not to a turn of the
-/// agent: they keep running after Claude Code is done, until the agent or the
-/// person stops them, or the daemon stops. The ports a process prints as
-/// localhost addresses ("Local: http://localhost:5173/") are what Foreman
-/// offers to open.
+/// The long-running processes of the projects on this machine: a dev server,
+/// an API, a tool. They belong to the project, not to a session or a turn of
+/// the agent: every session of the project sees and manages them, and they
+/// keep running after Claude Code is done, until someone stops them or the
+/// daemon stops. One runs in the project's folder (its main branch), or in a
+/// session's own folder to try that session's branch. The ports a process
+/// prints as localhost addresses ("Local: http://localhost:5173/") are what
+/// Foreman offers to open.
 /// </summary>
 public sealed partial class DevProcesses(ILogger<DevProcesses> logger) : IDisposable
 {
-    public const int MaxPerSession = 8;
+    public const int MaxPerProject = 12;
     public const int OutputLines = 500;
     public const int ReportedLines = 100;
     public const int LineMaxLength = 1000;
@@ -43,33 +49,42 @@ public sealed partial class DevProcesses(ILogger<DevProcesses> logger) : IDispos
 
     private readonly ConcurrentDictionary<Guid, DevProcess> _processes = new();
 
-    public IReadOnlyList<DevProcess> List(Guid? sessionId = null) =>
-        _processes.Values.Where(p => sessionId is null || p.SessionId == sessionId)
+    public IReadOnlyList<DevProcess> List(Guid? projectId = null) =>
+        _processes.Values.Where(p => projectId is null || p.ProjectId == projectId)
             .OrderBy(p => p.StartedAt).ToList();
 
-    public DevProcess? Find(Guid sessionId, string name) =>
-        _processes.Values.FirstOrDefault(p => p.SessionId == sessionId && string.Equals(p.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+    /// <summary>A process of the project by its name: names are the project's, whichever folder a process runs in.</summary>
+    public DevProcess? Find(Guid projectId, string name) =>
+        _processes.Values.FirstOrDefault(p => p.ProjectId == projectId && string.Equals(p.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
 
     public DevProcess? Find(Guid id) => _processes.GetValueOrDefault(id);
 
     /// <summary>
     /// Starts <paramref name="command"/> through the shell in
-    /// <paramref name="directory"/>; a process of the session with the same
-    /// name is stopped first and takes its place (a restart).
+    /// <paramref name="directory"/> of <paramref name="root"/>; a process of the
+    /// project with the same name is stopped first and takes its place.
     /// </summary>
-    public DevProcess Start(Guid sessionId, string sessionFolder, string name, string command, string? directory = null)
+    /// <param name="root">The project's folder, or a session's own.</param>
+    /// <param name="sessionId">The session whose own folder <paramref name="root"/> is; null for the project's.</param>
+    public DevProcess Start(Guid projectId, Guid? sessionId, string root, string name, string command, string? directory = null)
     {
         name = ValidName(name);
         command = command?.Trim() ?? "";
         if (command.Length is 0 or > CommandMaxLength)
             throw new ArgumentException($"The command must be 1 to {CommandMaxLength} characters.");
-        var folder = Inside(sessionFolder, directory);
+        var folder = Inside(root, directory);
 
-        var existing = Find(sessionId, name);
-        if (existing is null && List(sessionId).Count >= MaxPerSession)
-            throw new ArgumentException($"A session can have at most {MaxPerSession} processes; stop or remove one first.");
+        var existing = Find(projectId, name);
+        if (existing is null && List(projectId).Count >= MaxPerProject)
+            throw new ArgumentException($"A project can have at most {MaxPerProject} processes; stop or remove one first.");
 
-        var process = existing ?? new DevProcess(Guid.NewGuid(), sessionId, sessionFolder, name);
+        // Same name, other folder: the old one goes, the new one takes the name.
+        if (existing is not null && (existing.SessionId != sessionId || existing.Root != root))
+        {
+            Remove(existing);
+            existing = null;
+        }
+        var process = existing ?? new DevProcess(Guid.NewGuid(), projectId, sessionId, root, name);
         process.Launch(command, folder, logger);
         _processes[process.Id] = process;
         return process;
@@ -113,10 +128,10 @@ public sealed partial class DevProcesses(ILogger<DevProcesses> logger) : IDispos
         return name;
     }
 
-    /// <summary>A subfolder of the session's folder (e.g. "ui"), never outside it.</summary>
-    internal static string Inside(string sessionFolder, string? directory)
+    /// <summary>A subfolder of the folder (e.g. "ui"), never outside it.</summary>
+    internal static string Inside(string folder, string? directory)
     {
-        var root = Path.GetFullPath(sessionFolder);
+        var root = Path.GetFullPath(folder);
         if (string.IsNullOrWhiteSpace(directory) || directory.Trim() is "." or "./") return root;
         var full = Path.GetFullPath(Path.Combine(root, directory.Trim()));
         var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
@@ -143,7 +158,7 @@ public sealed partial class DevProcesses(ILogger<DevProcesses> logger) : IDispos
 }
 
 /// <summary>One managed process. Its id stays the same across restarts.</summary>
-public sealed class DevProcess(Guid id, Guid sessionId, string sessionFolder, string name)
+public sealed class DevProcess(Guid id, Guid projectId, Guid? sessionId, string root, string name)
 {
     private readonly Lock _lock = new();
     private readonly LinkedList<string> _output = new();
@@ -152,11 +167,16 @@ public sealed class DevProcess(Guid id, Guid sessionId, string sessionFolder, st
     private int _generation;
 
     public Guid Id { get; } = id;
-    public Guid SessionId { get; } = sessionId;
-    public string SessionFolder { get; } = sessionFolder;
+    public Guid ProjectId { get; } = projectId;
+
+    /// <summary>The session whose own folder it runs in; null when it runs in the project's folder.</summary>
+    public Guid? SessionId { get; } = sessionId;
+
+    /// <summary>The folder it runs in or under: the project's, or a session's own.</summary>
+    public string Root { get; } = root;
     public string Name { get; } = name;
     public string Command { get; private set; } = "";
-    public string Directory { get; private set; } = sessionFolder;
+    public string Directory { get; private set; } = root;
     public DateTimeOffset StartedAt { get; private set; }
     public DevProcessStatus Status { get; private set; } = DevProcessStatus.Stopped;
     public int? ExitCode { get; private set; }
@@ -171,11 +191,11 @@ public sealed class DevProcess(Guid id, Guid sessionId, string sessionFolder, st
         lock (_lock) return _output.Skip(Math.Max(0, _output.Count - lines)).ToList();
     }
 
-    /// <summary>The folder relative to the session's, as the agent and the person name it.</summary>
-    public string RelativeDirectory => Path.GetRelativePath(SessionFolder, Directory) is var r && r != "." ? r.Replace('\\', '/') : ".";
+    /// <summary>The folder relative to its root, as the agent and the person name it.</summary>
+    public string RelativeDirectory => Path.GetRelativePath(Root, Directory) is var r && r != "." ? r.Replace('\\', '/') : ".";
 
     public DevProcessReport Report() =>
-        new(Id, SessionId, Name, Command, RelativeDirectory, Status, ExitCode, Ports, Output(DevProcesses.ReportedLines));
+        new(Id, SessionId, Name, Command, RelativeDirectory, Status, ExitCode, Ports, Output(DevProcesses.ReportedLines), ProjectId);
 
     internal void Launch(string command, string directory, ILogger logger)
     {
@@ -202,7 +222,7 @@ public sealed class DevProcess(Guid id, Guid sessionId, string sessionFolder, st
             _process = process;
             Status = DevProcessStatus.Running;
         }
-        logger.LogInformation("Process {Name} of session {Session}: {Command}", Name, SessionId, command);
+        logger.LogInformation("Process {Name} of project {Project}: {Command}", Name, ProjectId, command);
     }
 
     internal void Stop()

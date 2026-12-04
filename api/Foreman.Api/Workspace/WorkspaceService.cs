@@ -193,7 +193,7 @@ public sealed class WorkspaceService(
         var workers = await ListWorkers(acting, ct);
         var checkouts = await ListCheckouts(acting, null, ct);
         var sessions = await ListSessions(acting, null, null, ct);
-        return new WorkspaceDto(projects, workers, checkouts, sessions, await ListProcesses(acting, null, null, ct));
+        return new WorkspaceDto(projects, workers, checkouts, sessions, await ListProcesses(acting, null, null, null, ct));
     }
 
     /// <summary>The user's workers first, then others' they see through a shared project.</summary>
@@ -233,40 +233,42 @@ public sealed class WorkspaceService(
 
     /// <summary>
     /// The processes as their daemons last reported them: all on the user's own
-    /// workers, and on others' those of sessions in the user's projects.
-    /// Optionally of one session or worker.
+    /// workers, and on others' those of the user's projects. Optionally of one
+    /// project, session (its folder) or worker.
     /// </summary>
-    public async Task<List<ProcessDto>> ListProcesses(Acting acting, Guid? sessionId, Guid? workerId, CancellationToken ct)
+    public async Task<List<ProcessDto>> ListProcesses(Acting acting, Guid? projectId, Guid? sessionId, Guid? workerId, CancellationToken ct)
     {
         var workers = await VisibleWorkers(acting).Select(w => new { w.Id, Mine = w.OwnerUserId == acting.UserId }).ToListAsync(ct);
         var own = workers.Where(w => w.Mine).Select(w => w.Id).ToHashSet();
         var reported = processes.Of(workers.Select(w => w.Id))
-            .Where(p => (sessionId is null || p.SessionId == sessionId) && (workerId is null || p.WorkerId == workerId))
+            .Where(p => (projectId is null || p.ProjectId == projectId)
+                && (sessionId is null || p.SessionId == sessionId)
+                && (workerId is null || p.WorkerId == workerId))
             .ToList();
-        var asked = reported.Where(p => !own.Contains(p.WorkerId)).Select(p => p.SessionId).Distinct().ToList();
+        var asked = reported.Where(p => !own.Contains(p.WorkerId)).Select(p => p.ProjectId).Distinct().ToList();
         var seen = asked.Count == 0
             ? []
-            : (await Sessions(acting).Where(s => asked.Contains(s.Id)).Select(s => s.Id).ToListAsync(ct)).ToHashSet();
-        return reported.Where(p => own.Contains(p.WorkerId) || seen.Contains(p.SessionId)).ToList();
+            : (await Projects(acting).Where(p => asked.Contains(p.Id)).Select(p => p.Id).ToListAsync(ct)).ToHashSet();
+        return reported.Where(p => own.Contains(p.WorkerId) || seen.Contains(p.ProjectId)).ToList();
     }
 
     /// <summary>
     /// Whether the user may open what listens on this port of the worker: on
     /// their own worker anything, on someone else's only the port of a running
-    /// process of a session in one of their projects.
+    /// process of one of their projects.
     /// </summary>
     public async Task<bool> MayOpenApp(Acting acting, Guid workerId, int port, CancellationToken ct) =>
         await Workers(acting).AnyAsync(w => w.Id == workerId, ct)
-        || (await ListProcesses(acting, null, workerId, ct)).Any(p => p.Status == ProcessStatus.Running && p.Ports.Contains(port));
+        || (await ListProcesses(acting, null, null, workerId, ct)).Any(p => p.Status == ProcessStatus.Running && p.Ports.Contains(port));
 
     public async Task<ProcessDto> FindProcess(Acting acting, Guid processId, CancellationToken ct) =>
-        (await ListProcesses(acting, null, null, ct)).FirstOrDefault(p => p.Id == processId)
+        (await ListProcesses(acting, null, null, null, ct)).FirstOrDefault(p => p.Id == processId)
         ?? throw WorkspaceException.NotFound("process");
 
     /// <summary>Asks a worker's daemon to stop, restart or remove one of its processes (at its next poll).</summary>
     public async Task AskProcess(Acting acting, Guid workerId, Guid processId, string? action, CancellationToken ct)
     {
-        if (!(await ListProcesses(acting, null, workerId, ct)).Any(p => p.Id == processId))
+        if (!(await ListProcesses(acting, null, null, workerId, ct)).Any(p => p.Id == processId))
             throw WorkspaceException.NotFound("process");
         if (action is null || !WorkerProcesses.Actions.Contains(action)) throw WorkspaceException.Invalid("action_invalid");
         processes.Ask(workerId, processId, action);
