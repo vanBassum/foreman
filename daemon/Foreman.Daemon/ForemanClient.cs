@@ -40,6 +40,12 @@ public sealed record ProcessCommand(Guid ProcessId, string Action);
 
 public sealed record PollResult(Guid WorkerId, string WorkerName, IReadOnlyList<Job> Jobs, IReadOnlyList<ProcessCommand>? Commands = null);
 
+/// <summary>One worker build Foreman offers (api/Foreman.Api/Workers/WorkerReleases.cs).</summary>
+public sealed record WorkerReleaseFile(string Rid, string Url, string Sha256, long Size);
+
+/// <summary>The worker version Foreman serves; Version is null when it serves none.</summary>
+public sealed record WorkerRelease(string? Version, IReadOnlyList<WorkerReleaseFile> Files);
+
 /// <summary>The API refused the daemon's token: the worker was removed, or its owner blocked.</summary>
 public sealed class UnpairedException() : Exception("The worker's token is no longer valid.");
 
@@ -82,6 +88,23 @@ public sealed class ForemanClient(HttpClient http)
     public Task Finish(Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct) =>
         Send<JsonElement?>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/finish",
             new { handledThrough, agentSessionId, failed, error }, ct);
+
+    /// <summary>The worker version Foreman serves (open: no token needed).</summary>
+    public async Task<WorkerRelease> GetRelease(CancellationToken ct) =>
+        (await http.GetFromJsonAsync<WorkerRelease>("/api/worker/release", Json, ct))!;
+
+    /// <summary>Writes a worker build (a path from <see cref="GetRelease"/>) to the stream.</summary>
+    public async Task Download(string path, Stream into, CancellationToken ct)
+    {
+        // A build is tens of megabytes: not bound by the client's 30-second timeout.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
+        await body.CopyToAsync(into, timeout.Token);
+    }
 
     private async Task<T> Send<T>(HttpMethod method, string path, object body, CancellationToken ct)
     {

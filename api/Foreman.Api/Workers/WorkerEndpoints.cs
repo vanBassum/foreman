@@ -47,6 +47,7 @@ public static class WorkerEndpoints
             .AddPolicy(WorkerTokenHandler.Policy, p => p.AddAuthenticationSchemes(WorkerTokenHandler.SchemeName).RequireAuthenticatedUser());
         services.AddScoped<WorkerService>();
         services.AddSingleton<WorkerProcesses>();
+        services.AddSingleton<WorkerReleases>();
         return services;
     }
 
@@ -136,6 +137,25 @@ public static class WorkerEndpoints
                 return Results.Accepted();
             })
             .WithName("Worker_ProcessAction");
+
+        /* ------------- the worker for download: open, like pairing ------------- */
+
+        // What the Workers page offers, and what workers update themselves to.
+        // No secret in it: the same builds for everyone.
+        app.MapGet($"{DaemonPath}/release", (WorkerReleases releases) => Results.Ok(releases.Release()))
+            .WithTags("Worker download")
+            .WithName("Worker_Release")
+            .AllowAnonymous()
+            .Produces<WorkerReleaseDto>();
+
+        app.MapGet($"{DaemonPath}/download/{{rid}}", (string rid, WorkerReleases releases) =>
+                releases.Find(rid) is { } file
+                    ? Results.File(file.Path, "application/octet-stream", file.Name)
+                    : Results.NotFound())
+            .WithTags("Worker download")
+            .WithName("Worker_Download")
+            .AllowAnonymous()
+            .Produces(StatusCodes.Status200OK, contentType: "application/octet-stream");
 
         /* ---------------------- the daemon, with its token --------------------- */
 

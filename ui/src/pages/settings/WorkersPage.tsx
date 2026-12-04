@@ -5,7 +5,7 @@ import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { DataTable, type Column } from "@/components/DataTable"
-import { PageBody, PageHeader, Section } from "@/components/Page"
+import { PageBody, PageHeader } from "@/components/Page"
 import { QueryView } from "@/components/QueryView"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -15,6 +15,8 @@ import {
   WORKSPACE_KEY,
 } from "@/pages/workspace/api"
 import type { Worker } from "@/pages/workspace/model"
+
+import { WorkerDownload } from "./WorkerDownload"
 
 /**
  * The machines that work for the user: daemons paired with their account.
@@ -85,20 +87,7 @@ export default function WorkersPage() {
           )}
         </QueryView>
 
-        <Section
-          title={t("workers.addTitle")}
-          description={t("workers.addDescription")}
-        >
-          <pre className="overflow-x-auto rounded-lg border bg-muted p-3 font-mono text-xs">
-            {`cd daemon/Foreman.Daemon\ndotnet run -- --Foreman:ApiUrl=${window.location.origin} --Foreman:WorkDirectory=~/foreman-work`}
-          </pre>
-          <p className="max-w-3xl text-xs text-muted-foreground">
-            {t("workers.addSteps")}
-          </p>
-          <p className="max-w-3xl text-xs text-attention">
-            {t("workers.permissions")}
-          </p>
-        </Section>
+        <WorkerDownload />
       </PageBody>
 
       {removing && (

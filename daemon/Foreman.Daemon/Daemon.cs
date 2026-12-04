@@ -15,6 +15,7 @@ public sealed class Daemon(
     SessionRunner runner,
     AppTunnel tunnel,
     DevProcesses processes,
+    Updater updater,
     ILogger<Daemon> logger) : BackgroundService
 {
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
@@ -65,7 +66,8 @@ public sealed class Daemon(
                 }
                 if (name != poll.WorkerName)
                 {
-                    logger.LogInformation("Working as {Worker} for {Api}, in {WorkDirectory}", poll.WorkerName, options.ApiUrl, options.WorkDirectory);
+                    logger.LogInformation("Working as {Worker} for {Api}, in {WorkDirectory} (version {Version})",
+                        poll.WorkerName, options.ApiUrl, options.WorkDirectory, Updater.CurrentVersion);
                     name = poll.WorkerName;
                 }
                 foreach (var job in poll.Jobs)
@@ -74,6 +76,12 @@ public sealed class Daemon(
                     _running[job.SessionId] = Task.Run(() => runner.Run(job, ct), CancellationToken.None);
                 }
                 backoff = options.PollInterval;
+
+                // Idle: no turn runs and no dev process runs, so an update interrupts nothing.
+                var idle = _running.Values.All(t => t.IsCompleted)
+                    && processes.List().All(p => p.Status != DevProcessStatus.Running);
+                await updater.Tick(idle, ct);
+                if (updater.Restarting) break;
             }
             catch (UnpairedException)
             {

@@ -1,0 +1,13 @@
+# For api/Dockerfile, built from the repository root: only api/ and daemon/ go in.
+*
+!api/
+!daemon/
+**/bin/
+**/obj/
+**/TestResults/
+**/.vs/
+**/.vscode/
+**/*.user
+**/.env
+**/docker-compose*.yml
+**/appsettings.Development.json

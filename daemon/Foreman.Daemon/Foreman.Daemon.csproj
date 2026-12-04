@@ -4,8 +4,13 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>foreman-daemon</AssemblyName>
+    <!-- The file people download and run: foreman-worker(.exe). -->
+    <AssemblyName>foreman-worker</AssemblyName>
     <RootNamespace>Foreman.Daemon</RootNamespace>
+    <!-- The release it belongs to: the image build passes sha-<12 hex>
+         (api/Dockerfile). "dev" is a local build, which never updates itself. -->
+    <InformationalVersion>dev</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

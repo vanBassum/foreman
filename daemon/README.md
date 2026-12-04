@@ -2,9 +2,19 @@
 
 A headless development worker. It pairs with one Foreman account, then takes that account's queued sessions and runs [Claude Code](https://docs.claude.com/en/docs/claude-code) for each of them in its work directory. Everything after the first start is done in Foreman's web UI or over MCP.
 
+## Download
+
+Foreman serves the worker itself: **Settings → Workers** has one file per platform (`foreman-worker.exe` for Windows x64, `foreman-worker` for Linux x64 and ARM64 and for macOS on Apple silicon). It is self-contained: no .NET needed. On Linux and macOS, make it executable (`chmod +x foreman-worker`) first.
+
+```powershell
+.oreman-worker.exe --Foreman:ApiUrl=https://foreman.example.nl
+```
+
+The macOS build is not signed. If macOS refuses to start it, sign it ad hoc (`codesign -s - foreman-worker`) or run it from the source.
+
 ## Needs
 
-- .NET 10 (to build and run it; `dotnet publish` gives a single folder to copy).
+- Nothing for the download. To build and run it from the source: .NET 10.
 - `git`, with access to the project repositories (SSH key or credential helper). Git never prompts: there is nobody to answer.
 - Claude Code (`claude`), signed in on this machine with your Claude account (`claude` once, interactively). The daemon uses that sign-in; it has no API key of its own.
 
@@ -37,6 +47,7 @@ Section `Foreman` in `appsettings.json`, environment variables (`Foreman__ApiUrl
 | `Capacity` | `2` | Sessions at once |
 | `OpenBrowser` | `true` | Open the pairing link in a local browser |
 | `ForwardApps` | `true` | Let the worker's owner open apps on this machine's localhost through Foreman |
+| `AutoUpdate` | `true` | Update to the version Foreman serves (see "Updates") |
 | `Claude:Command` | `claude` | Claude Code on the PATH, or a full path |
 | `Claude:PermissionMode` | `bypassPermissions` | See below |
 | `Claude:Model` | Claude Code's default | e.g. `sonnet` |
@@ -50,10 +61,20 @@ Section `Foreman` in `appsettings.json`, environment variables (`Foreman__ApiUrl
 - When the daemon restarts in the middle of a turn, Foreman queues that session again.
 - It keeps a WebSocket open to Foreman (`/api/worker/tunnel`). Through it the worker's owner opens what runs on this machine's `localhost` (a dev server the agent started) at `https://<port>-<worker>.<Foreman's host>`; see "Apps on workers" in the main README. No port on this machine is opened to the network.
 
+## Updates
+
+A downloaded worker keeps itself at the version Foreman serves (`GET /api/worker/release`; the version is the commit of Foreman's API image, `sha-<12 hex>`):
+
+- At start and every 10 minutes it asks Foreman for the version. When it differs, the worker waits until it is idle: no session runs and no dev process is running. A dev process that keeps running holds the update back; stop it in **Terminals** to let it through.
+- It then downloads the build for its platform next to its own file (`foreman-worker.exe.new`), checks its SHA-256 against what Foreman said, renames the running file to `foreman-worker.exe.old` and puts the new one in its place. It stops, and starts the new file with the same arguments in the same console. The new version removes the `.old` file.
+- Run as a Windows service or under systemd, it does not start the new file itself: it exits with code 1 and leaves that to the service manager. Configure it to restart the worker on failure (systemd `Restart=on-failure`; for a Windows service, the recovery options with "Enable actions for stops with errors").
+- A failed update (Foreman away, a wrong checksum) changes nothing: the running version stays, and it tries again at the next check.
+- A build from the source (`dotnet run`, version `dev`) never updates itself, nor does a worker started with `--Foreman:AutoUpdate=false`.
+
 ## Permissions: read this
 
 The first version runs Claude Code with `--permission-mode bypassPermissions`: the agent may run any command and change any file the daemon's user can, without asking. Approvals through Foreman ("Waiting for your permission") come later. Until then, run the daemon only on a machine or VM set up for it, under a user without access to anything it should not touch.
 
 ## Develop
 
-`dotnet test` in `daemon/` (needs git on the PATH: the tests make real worktrees).
+`dotnet test` in `daemon/` (needs git on the PATH: the tests make real worktrees). The image build (`api/Dockerfile`) runs these tests too, and publishes the worker for every platform with the version baked in (`-p:InformationalVersion=sha-…`).

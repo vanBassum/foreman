@@ -34,6 +34,12 @@ public sealed class DaemonOptions
     /// </summary>
     public bool ForwardApps { get; set; } = true;
 
+    /// <summary>
+    /// Whether the worker updates itself to the version Foreman serves, once no
+    /// session runs and no process is running. Only a downloaded build does.
+    /// </summary>
+    public bool AutoUpdate { get; set; } = true;
+
     public ClaudeOptions Claude { get; set; } = new();
 
     public string StateDirectory => Path.Combine(WorkDirectory, ".foreman");

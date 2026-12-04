@@ -1,17 +1,18 @@
 name: API
 
-# Every pull request and every push to main that touches api/: the tests run
-# inside the Docker build (Dockerfile stage `test`),
-# so the PR's code never runs on the runner itself.
+# Every pull request and every push to main that touches api/ or daemon/: the
+# API's and the worker's tests run inside the Docker build (Dockerfile stage
+# `test`), so the PR's code never runs on the runner itself. The build context
+# is the repository root: the image carries the worker builds for download.
 # A push to main then publishes one image, tagged with the commit it was built
 # from: ghcr.io/babaprojects/foreman-api:sha-<12 hex>, plus the moving alias `main`.
 
 on:
   push:
     branches: [main]
-    paths: ["api/**", ".github/workflows/api.yml"]
+    paths: ["api/**", "daemon/**", ".github/workflows/api.yml"]
   pull_request:
-    paths: ["api/**", ".github/workflows/api.yml"]
+    paths: ["api/**", "daemon/**", ".github/workflows/api.yml"]
   workflow_dispatch:
 
 permissions:
@@ -43,7 +44,8 @@ jobs:
       - name: Restore, build and test
         uses: docker/build-push-action@v6
         with:
-          context: api
+          context: .
+          file: api/Dockerfile
           target: test
           push: false
 
@@ -84,8 +86,12 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.exists.outputs.found != 'true'
         uses: docker/build-push-action@v6
         with:
-          context: api
+          context: .
+          file: api/Dockerfile
           target: final
+          # The worker builds carry it; a worker on another version updates to this one.
+          build-args: |
+            FOREMAN_VERSION=${{ steps.build_info.outputs.tag }}
           push: true
           tags: |
             ${{ env.IMAGE }}:${{ steps.build_info.outputs.tag }}
