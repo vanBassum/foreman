@@ -89,7 +89,7 @@ Projects, their git repositories, workers, checkouts and coding-agent sessions l
 
 ## Claude usage
 
-The menu's foot shows how much of your Claude subscription's limits is used, as each of your workers reads it from its own Claude Code: the session (five hours), the week of all models, and a model's own week where the plan has one, each with its percentage, its reset and when it was read. A popover has the details; with several workers you pick one, since each may be signed in with another account: percentages are never added up.
+The menu's foot shows how much of your Claude subscription's limits is used, as each of your workers reads it from its own Claude Code: the session (five hours), the week of all models, and a model's own week where the plan has one, each with its percentage, its reset and when it was read, and a mark where it would be had the limit been spent evenly over the window (five hours, a week), so you see whether you run ahead or behind. A popover has the details; with several workers you pick one, since each may be signed in with another account: percentages are never added up.
 
 - **Only what Claude Code says.** The daemon asks Claude Code's `/usage` (a local command: no model call, nothing paid) and takes the `rate_limit_event` that comes along with a turn (see `daemon/README.md`). Nothing is estimated from tokens, and no credentials leave the worker.
 - **Private to the worker's owner.** `GET /api/workers/usage` gives the user's own workers only. A worker lent to a project runs on its owner's account: its usage is in neither the workspace nor MCP, and project members never see it.

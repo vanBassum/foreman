@@ -28,6 +28,7 @@ import {
   lastUpdated,
   level,
   ordered,
+  pace,
   tightest,
   useNow,
   useUsage,
@@ -120,6 +121,8 @@ function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
   const label = useWindowLabel()
   const state = windowState(window, now)
   const percent = Math.round(window.percent)
+  const even = state === "reset" ? null : pace(window, now)
+  const ahead = even === null ? 0 : Math.round(window.percent - even)
 
   return (
     <li className="flex flex-col gap-1">
@@ -145,7 +148,31 @@ function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
             style={{ width: `${Math.min(100, window.percent)}%` }}
           />
         )}
+        {/* Where it would be, spent evenly over the window. */}
+        {even !== null && (
+          <div
+            className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-foreground/70"
+            style={{ left: `${even}%` }}
+          />
+        )}
       </div>
+      {even !== null && (
+        <div
+          className={cn(
+            "text-muted-foreground",
+            ahead >= 5 && "text-amber-600 dark:text-amber-400"
+          )}
+        >
+          {t(
+            ahead > 0
+              ? "usage.paceAhead"
+              : ahead < 0
+                ? "usage.paceBehind"
+                : "usage.paceEven",
+            { pace: Math.round(even), points: Math.abs(ahead) }
+          )}
+        </div>
+      )}
       <div className="text-muted-foreground">
         {state === "reset"
           ? t("usage.resetSince", {
