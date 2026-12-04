@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next"
 import {
   Check,
   EllipsisVertical,
-  House,
   LogOut,
   Moon,
   Settings,
@@ -41,11 +40,12 @@ import {
 } from "@/components/ui/sidebar"
 import type { TranslationKey } from "@/i18n"
 import { useSettingsSections } from "@/pages/settings/SettingsLayout"
+import { ProjectTree } from "@/pages/workspace/ProjectTree"
 import { useAuth } from "@/providers/AuthProvider"
 
 /* -------------------------------------------------------------------------- */
-/*  Foreman's main menu, on every screen (shadcn Sidebar, inset): the pages   */
-/*  on top; settings and your account at the foot.                            */
+/*  Foreman's main menu, on every screen (shadcn Sidebar, inset): projects  */
+/*  and their sessions on top; settings and your account at the foot.        */
 /* -------------------------------------------------------------------------- */
 
 function NavItem({
@@ -189,13 +189,7 @@ export function MainSidebar() {
       </SidebarHeader>
 
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu aria-label={t("rail.menu")}>
-              <NavItem to="/" labelKey="rail.home" icon={House} />
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        <ProjectTree />
 
         <SidebarGroup className="mt-auto">
           <SidebarGroupContent>

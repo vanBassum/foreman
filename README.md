@@ -6,7 +6,7 @@ One repository, three parts that belong together:
 | --- | --- | --- |
 | `api/` | ASP.NET Core API (.NET 10, EF Core, PostgreSQL), sign-in through Authentik | `ghcr.io/babaprojects/foreman-api` |
 | `ui/` | React UI (Vite, TypeScript, Tailwind, shadcn/ui), served by nginx | `ghcr.io/babaprojects/foreman-ui` |
-| `daemon/` | Background service in .NET. Not set up yet. | none yet |
+| `daemon/` | Headless development worker in .NET: pairs with an account and runs Claude Code for its sessions ([daemon/README.md](daemon/README.md)) | none yet |
 
 UI and API share one origin: the UI image serves only the static files, and the reverse proxy in front routes `/api` (and `/.well-known/oauth-*`) to the API. The session cookie is then first-party and `SameSite=Strict`, and no CORS is needed. The API and UI started from Curio and Relic, stripped down to sign-in, user management and the MCP plumbing.
 
@@ -25,7 +25,14 @@ Every developer sets up their own environment: `appsettings.Development.json` an
   }
   ```
 
-- The sign-in provider and the first admin, as user secrets in `api/Foreman.Api/`. Locally, use a provider of your own rather than production's Authentik: a local Authentik, or [mock-oauth2-server](https://github.com/navikt/mock-oauth2-server). Give it a client whose redirect URI is `http://localhost:5177/api/auth/callback/oidc` and whose post-logout redirect URI is `http://localhost:5177/login?signedOut`. In Development the provider may be plain http.
+- A way to sign in. The quickest is the **dev login**: add it to `Auth` in `appsettings.Development.json`, and signing in makes you `dev@foreman.localhost` at once, without a provider. That address is admin through the bootstrap rule, as long as no other active admin exists. It works only in Development: the API refuses to start with it enabled anywhere else. `Auth:DevLogin:Email` and `Auth:DevLogin:DisplayName` change the test user.
+
+  ```json
+  "BootstrapAdminEmail": "dev@foreman.localhost",
+  "DevLogin": { "Enabled": true }
+  ```
+
+- Or a real sign-in provider and the first admin, as user secrets in `api/Foreman.Api/`. Locally, use a provider of your own rather than production's Authentik: a local Authentik, or [mock-oauth2-server](https://github.com/navikt/mock-oauth2-server). Give it a client whose redirect URI is `http://localhost:5177/api/auth/callback/oidc` and whose post-logout redirect URI is `http://localhost:5177/login?signedOut`. In Development the provider may be plain http.
 
   ```powershell
   dotnet user-secrets set "Auth:Oidc:Authority" "http://localhost:18090/default"
@@ -53,7 +60,33 @@ Run the API in `api/Foreman.Api/` with `dotnet run --launch-profile http` (http:
 
 AI clients connect on `/api/mcp` (streamable HTTP, stateless) with an OAuth 2.1 token, never with the session cookie. They register themselves (`POST /api/oauth/register`), the user allows them on `/connect` in the UI, and they get a token for `Mcp:TokenLifetime` (90 days). Users see and revoke their connections under **Settings → Your AI**.
 
-For now there is one tool, `who_am_i`. Foreman's own tools go in `api/Foreman.Api/Mcp/ForemanTools.cs`.
+The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI work in the workspace on the user's behalf: `list_projects`, `list_sessions`, `get_session`, `start_session`, `send_message`, `answer_session`, and `who_am_i`. What an AI does shows in the UI as done by that AI for that user.
+
+## Workspace
+
+Projects, their git repositories, workers, checkouts and coding-agent sessions live in the database and are private: each user sees only their own projects and workers, and the sessions in them. Someone else's answers as not found (404). An AI connected over MCP acts as its user and sees the same.
+
+- **Projects** are made under **Settings → Projects**. A project has any number of git repositories (the UI and the API apart, for example); a session works in all of them at once, each in its own subfolder.
+- **Workers** are machines running the daemon. They are not made by hand: the daemon pairs with your account (**Settings → Workers**, and the `/pair` page it links to). Each has its own token, revoked by removing the worker.
+- **Sessions** start *queued*. A worker of yours takes one up (or the one you chose), makes its working folder (a git worktree per repository, on branch `foreman/<session>`), runs Claude Code and writes back what it says and does. A message written while the agent works waits for the end of its turn; one written to an idle session queues it again on the same worker.
+- The UI polls `GET /api/workspace` every 5 seconds and an open session's messages every 3 seconds.
+
+## Apps on workers
+
+What an agent starts on a worker (a dev server on `localhost:5173`) opens in your browser through Foreman, without opening anything on the worker's network:
+
+- The daemon keeps a WebSocket open to Foreman (`/api/worker/tunnel`, with its worker token). Foreman sends requests for an app through it; the daemon makes them to `localhost` and sends the answers back. WebSockets go through as well, so a dev server's hot reload works.
+- Each app has a host of its own: `https://5173-<worker id>.foreman.example.nl` is port 5173 on that worker. Not a path under Foreman: an app is code an agent wrote, and on Foreman's origin its script could act with your Foreman session. Its own host also keeps apps that expect to sit at `/` (Vite, Next) working.
+- Only the worker's owner gets in. A link in the UI goes to `GET /api/forward/open`, which checks the worker is yours and hands the browser a one-time ticket (one minute) for the app's host; the app's host turns it into a cookie of its own (12 hours), valid for that one app. Foreman's own session cookie never reaches an app, and an app's cookies stay on its host.
+- Links to `localhost:<port>` in an agent's messages open the app; the session's details list them under **Apps**, with a box for any other port. A daemon started with `--Foreman:ForwardApps=false` forwards nothing.
+
+Hosting needs, besides what Foreman already has:
+
+- A wildcard DNS record `*.foreman.example.nl` to the same server as `foreman.example.nl`.
+- A wildcard certificate for `*.foreman.example.nl`. Let's Encrypt issues those only through the DNS-01 challenge, so the reverse proxy (Traefik, Caddy) needs API access to the DNS provider.
+- The reverse proxy sends every request for `*.foreman.example.nl` to the API container (all paths, WebSockets included), and `/api/worker/tunnel` on Foreman's own host as a WebSocket like the rest of `/api`.
+
+Locally nothing is needed: browsers resolve `*.localhost` themselves, and `Forwarding:BaseUrl` = `http://localhost:5200` puts apps straight on the API (`http://5173-<worker id>.localhost:5200`).
 
 ## Configuration (API)
 
@@ -65,6 +98,7 @@ For now there is one tool, `who_am_i`. Foreman's own tools go in `api/Foreman.Ap
 | `Auth:Oidc:Authority`, `Auth:Oidc:ClientId`, `Auth:Oidc:ClientSecret` | The OpenID Connect provider (Authentik): issuer URL and confidential client |
 | `Auth:BootstrapAdminEmail` | First admin |
 | `Mcp:TokenLifetime` | How long an AI connection lasts |
+| `Forwarding:BaseUrl` | The origin app hosts hang under (`https://<port>-<worker>.<host>`); empty: `Auth:PublicOrigin` |
 | `ReverseProxy:KnownProxies`, `ReverseProxy:KnownNetworks` | Proxies trusted for `X-Forwarded-*` |
 
 In Docker these are environment variables with `__` for `:`, e.g. `ConnectionStrings__Foreman`, `Auth__Oidc__Authority`. Both images listen on port 8080; the API's health check is `GET /api/health`.

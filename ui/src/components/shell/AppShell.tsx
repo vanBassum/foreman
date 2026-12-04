@@ -10,6 +10,9 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 
+import { NewSessionDialog } from "@/pages/workspace/NewSessionDialog"
+import { WorkspaceProvider } from "@/pages/workspace/WorkspaceProvider"
+
 import { MainSidebar } from "./MainSidebar"
 
 /**
@@ -34,16 +37,23 @@ function MobileBar() {
   )
 }
 
-/** The menu beside the page (as shadcn sidebar-07); the page scrolls within itself. */
+/**
+ * The menu beside the page (as shadcn sidebar-07); the page scrolls within
+ * itself. The workspace (open sessions) spans both: the menu lists the
+ * sessions, the start page shows them.
+ */
 export function AppShell() {
   return (
-    <SidebarProvider className="h-svh overflow-hidden">
-      <MainSidebar />
-      <SidebarInset className="min-h-0 overflow-hidden">
-        <MobileBar />
-        <Outlet />
-      </SidebarInset>
-    </SidebarProvider>
+    <WorkspaceProvider>
+      <SidebarProvider className="h-svh overflow-hidden">
+        <MainSidebar />
+        <SidebarInset className="min-h-0 overflow-hidden">
+          <MobileBar />
+          <Outlet />
+        </SidebarInset>
+      </SidebarProvider>
+      <NewSessionDialog />
+    </WorkspaceProvider>
   )
 }
 

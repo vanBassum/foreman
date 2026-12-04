@@ -1,0 +1,209 @@
+import type { MouseEvent } from "react"
+import { Bot, ChevronRight, FolderGit2, Plus } from "lucide-react"
+import { useTranslation } from "react-i18next"
+import { Link, useLocation, useNavigate } from "react-router-dom"
+
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
+import {
+  SidebarGroup,
+  SidebarGroupAction,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarMenu,
+  SidebarMenuAction,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
+} from "@/components/ui/sidebar"
+import { cn } from "@/lib/utils"
+
+import type { Session } from "./model"
+import { StatusDot } from "./SessionBits"
+import { useWorkspace } from "./WorkspaceProvider"
+
+/* -------------------------------------------------------------------------- */
+/*  The sidebar's projects, each with its sessions. Sessions that wait for   */
+/*  the user are listed once more on top, so they are never folded away.     */
+/*  Click opens a session; Ctrl/⌘-click opens it beside the others.          */
+/* -------------------------------------------------------------------------- */
+
+function useOpen() {
+  const { openSession } = useWorkspace()
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  return (session: Session, event: MouseEvent) => {
+    openSession(session.id, { split: event.ctrlKey || event.metaKey })
+    if (pathname !== "/") navigate("/")
+  }
+}
+
+/** Whether the session is the one shown in the focused pane. */
+function useIsShown() {
+  const { panes, focusedPaneId } = useWorkspace()
+  const { pathname } = useLocation()
+  const focused = panes.find((p) => p.id === focusedPaneId)
+  return (session: Session) =>
+    pathname === "/" && focused?.active === session.id
+}
+
+function SessionRow({
+  session,
+  subtitle,
+}: {
+  session: Session
+  subtitle?: string
+}) {
+  const { t } = useTranslation()
+  const open = useOpen()
+  const isShown = useIsShown()
+  const waiting = session.status === "waiting"
+  return (
+    <SidebarMenuSubItem>
+      <SidebarMenuSubButton asChild isActive={isShown(session)}>
+        <button
+          type="button"
+          onClick={(e) => open(session, e)}
+          className="w-full"
+        >
+          <StatusDot status={session.status} />
+          <span className={cn("truncate", waiting && "font-medium")}>
+            {session.title}
+          </span>
+          {subtitle && (
+            <span className="truncate text-xs text-muted-foreground">
+              {subtitle}
+            </span>
+          )}
+          {session.startedBy.kind === "ai" && (
+            <Bot
+              aria-label={t("workspace.viaMcp", {
+                client: session.startedBy.client,
+              })}
+              className="ml-auto text-muted-foreground"
+            />
+          )}
+        </button>
+      </SidebarMenuSubButton>
+    </SidebarMenuSubItem>
+  )
+}
+
+export function ProjectTree() {
+  const { t } = useTranslation()
+  const { loaded, failed, projects, sessions, startNewSession } = useWorkspace()
+  const waiting = sessions.filter((s) => s.status === "waiting")
+
+  return (
+    <>
+      {waiting.length > 0 && (
+        <SidebarGroup className="group-data-[collapsible=icon]:hidden">
+          <SidebarGroupLabel className="text-attention">
+            {t("workspace.needsYou")}
+          </SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenuSub className="mx-0 border-l-0 px-0">
+              {waiting.map((s) => (
+                <SessionRow
+                  key={s.id}
+                  session={s}
+                  subtitle={projects.find((p) => p.id === s.projectId)?.name}
+                />
+              ))}
+            </SidebarMenuSub>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      )}
+
+      <SidebarGroup>
+        <SidebarGroupLabel>{t("rail.projects")}</SidebarGroupLabel>
+        <SidebarGroupAction
+          title={t("workspace.newSession")}
+          onClick={() => startNewSession()}
+        >
+          <Plus />
+          <span className="sr-only">{t("workspace.newSession")}</span>
+        </SidebarGroupAction>
+        <SidebarGroupContent>
+          {loaded && projects.length === 0 && (
+            <p className="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
+              {t("workspace.noProjects")}{" "}
+              <Link to="/settings/projects" className="underline">
+                {t("workspace.createProject")}
+              </Link>
+            </p>
+          )}
+          {failed && (
+            <p className="px-2 py-1 text-xs text-destructive group-data-[collapsible=icon]:hidden">
+              {t("common.error")}
+            </p>
+          )}
+          <SidebarMenu aria-label={t("rail.projects")}>
+            {projects.map((project) => {
+              const own = sessions.filter((s) => s.projectId === project.id)
+              const waitingHere = own.filter(
+                (s) => s.status === "waiting"
+              ).length
+              return (
+                <Collapsible
+                  key={project.id}
+                  asChild
+                  defaultOpen
+                  className="group/collapsible"
+                >
+                  <SidebarMenuItem>
+                    <CollapsibleTrigger asChild>
+                      <SidebarMenuButton tooltip={project.name}>
+                        <FolderGit2 />
+                        <span className="truncate font-medium">
+                          {project.name}
+                        </span>
+                        {waitingHere > 0 && (
+                          <span
+                            aria-label={t("workspace.waitingCount", {
+                              count: waitingHere,
+                            })}
+                            className="ml-auto flex size-4 items-center justify-center rounded-full bg-attention text-[10px] font-semibold text-white"
+                          >
+                            {waitingHere}
+                          </span>
+                        )}
+                        <ChevronRight
+                          className={cn(
+                            "transition-transform group-data-[state=open]/collapsible:rotate-90",
+                            waitingHere === 0 && "ml-auto"
+                          )}
+                        />
+                      </SidebarMenuButton>
+                    </CollapsibleTrigger>
+                    <SidebarMenuAction
+                      showOnHover
+                      title={t("workspace.newSessionIn", {
+                        project: project.name,
+                      })}
+                      onClick={() => startNewSession(project.id)}
+                    >
+                      <Plus />
+                    </SidebarMenuAction>
+                    <CollapsibleContent>
+                      <SidebarMenuSub>
+                        {own.map((s) => (
+                          <SessionRow key={s.id} session={s} />
+                        ))}
+                      </SidebarMenuSub>
+                    </CollapsibleContent>
+                  </SidebarMenuItem>
+                </Collapsible>
+              )
+            })}
+          </SidebarMenu>
+        </SidebarGroupContent>
+      </SidebarGroup>
+    </>
+  )
+}

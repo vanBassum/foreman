@@ -1,0 +1,234 @@
+import { useState } from "react"
+import { ChevronDown, ChevronUp, FileText } from "lucide-react"
+import { useTranslation } from "react-i18next"
+
+import { Button } from "@/components/ui/button"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import type { TranslationKey } from "@/i18n"
+import { cn } from "@/lib/utils"
+
+import type { Process } from "./model"
+import { useWorkspace } from "./WorkspaceProvider"
+
+/* -------------------------------------------------------------------------- */
+/*  Terminals and files of the workers.         They do not follow the     */
+/*  session in front: a process runs whichever session is open, so this      */
+/*  panel has its own choice of worker.                                       */
+/* -------------------------------------------------------------------------- */
+
+type Tool = "terminals" | "files"
+const TOOLS: { id: Tool; label: TranslationKey }[] = [
+  { id: "terminals", label: "tools.terminals" },
+  { id: "files", label: "tools.files" },
+]
+const ALL = "all"
+
+const PROCESS_DOT: Record<Process["status"], string> = {
+  running: "bg-primary",
+  stopped: "bg-muted-foreground/40",
+  failed: "bg-destructive",
+}
+
+function Terminals({ processes }: { processes: Process[] }) {
+  const { t } = useTranslation()
+  const { workers } = useWorkspace()
+  if (processes.length === 0)
+    return (
+      <p className="p-4 text-sm text-muted-foreground">
+        {t("tools.noProcesses")}
+      </p>
+    )
+
+  return (
+    <div className="grid h-full auto-cols-[minmax(18rem,1fr)] grid-flow-col divide-x overflow-x-auto">
+      {processes.map((p) => (
+        <div key={p.id} className="flex min-h-0 flex-col">
+          <div className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs">
+            <span
+              className={cn("size-1.5 rounded-full", PROCESS_DOT[p.status])}
+            />
+            <span className="text-muted-foreground">
+              {workers.find((w) => w.id === p.workerId)?.name} /
+            </span>
+            <span className="font-medium">{p.name}</span>
+          </div>
+          <pre className="min-h-0 flex-1 overflow-auto px-3 pb-2 font-mono text-xs leading-relaxed">
+            <span className="text-muted-foreground">&gt; {p.command}</span>
+            {"\n"}
+            {p.output.join("\n")}
+          </pre>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Files({ workerId }: { workerId: string }) {
+  const { t } = useTranslation()
+  const { checkouts, projects, workers, files } = useWorkspace()
+  const choices = checkouts.filter(
+    (c) => workerId === ALL || c.workerId === workerId
+  )
+  const [checkoutId, setCheckoutId] = useState(choices[0]?.id ?? "")
+  const [file, setFile] = useState<string | null>(null)
+  const current = choices.find((c) => c.id === checkoutId) ?? choices[0]
+  const list = current ? (files[current.id] ?? []) : []
+
+  if (!current)
+    return (
+      <p className="p-4 text-sm text-muted-foreground">
+        {t("tools.noCheckouts")}
+      </p>
+    )
+
+  return (
+    <div className="flex h-full min-h-0">
+      <div className="flex w-64 shrink-0 flex-col border-r">
+        <div className="p-2">
+          <Select
+            value={current.id}
+            onValueChange={(id) => {
+              setCheckoutId(id)
+              setFile(null)
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full"
+              aria-label={t("tools.checkout")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {choices.map((c) => (
+                <SelectItem key={c.id} value={c.id}>
+                  {projects.find((p) => p.id === c.projectId)?.name} ·{" "}
+                  {c.branch} · {workers.find((w) => w.id === c.workerId)?.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <ul className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 font-mono text-xs">
+          {list.map((path) => (
+            <li key={path}>
+              <button
+                type="button"
+                onClick={() => setFile(path)}
+                className={cn(
+                  "w-full truncate rounded-sm px-2 py-1 text-left hover:bg-muted",
+                  file === path && "bg-muted font-medium"
+                )}
+              >
+                {path}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
+        {file ? (
+          <>
+            <FileText className="size-5" />
+            <span className="font-mono text-xs text-foreground">
+              {current.path}/{file}
+            </span>
+            {t("tools.fileContents")}
+          </>
+        ) : (
+          t("tools.pickFile")
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function ToolPanel({
+  collapsed,
+  onCollapsedChange,
+}: {
+  collapsed: boolean
+  onCollapsedChange: (collapsed: boolean) => void
+}) {
+  const { t } = useTranslation()
+  const { workers, processes } = useWorkspace()
+  const [tool, setTool] = useState<Tool>("terminals")
+  const [workerId, setWorkerId] = useState(ALL)
+  const shown = processes.filter(
+    (p) => workerId === ALL || p.workerId === workerId
+  )
+
+  return (
+    <section
+      aria-label={t("tools.title")}
+      className="flex h-full min-h-0 flex-col bg-sidebar"
+    >
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
+        <div role="tablist" className="flex items-center gap-0.5">
+          {TOOLS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tool === id && !collapsed}
+              onClick={() => {
+                setTool(id)
+                onCollapsedChange(false)
+              }}
+              className={cn(
+                "rounded-md px-2 py-1 text-xs",
+                tool === id && !collapsed
+                  ? "bg-background font-medium text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              {t(label)}
+            </button>
+          ))}
+        </div>
+        <div className="ml-auto flex items-center gap-1">
+          {!collapsed && (
+            <Select value={workerId} onValueChange={setWorkerId}>
+              <SelectTrigger
+                size="sm"
+                className="h-6 w-36 text-xs"
+                aria-label={t("tools.worker")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>{t("tools.allWorkers")}</SelectItem>
+                {workers.map((w) => (
+                  <SelectItem key={w.id} value={w.id} disabled={!w.online}>
+                    {w.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t(collapsed ? "tools.expand" : "tools.collapse")}
+            title={t(collapsed ? "tools.expand" : "tools.collapse")}
+            onClick={() => onCollapsedChange(!collapsed)}
+          >
+            {collapsed ? <ChevronUp /> : <ChevronDown />}
+          </Button>
+        </div>
+      </div>
+      {!collapsed && (
+        <div className="min-h-0 flex-1 bg-background">
+          {tool === "terminals" && <Terminals processes={shown} />}
+          {tool === "files" && <Files key={workerId} workerId={workerId} />}
+        </div>
+      )}
+    </section>
+  )
+}

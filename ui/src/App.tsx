@@ -9,11 +9,14 @@ import { AdminGuard, AuthGuard } from "@/lib/AuthGuard"
 
 const LoginPage = lazy(() => import("./pages/LoginPage"))
 const ConnectPage = lazy(() => import("./pages/ConnectPage"))
-const HomePage = lazy(() => import("./pages/HomePage"))
+const PairPage = lazy(() => import("./pages/PairPage"))
+const WorkspacePage = lazy(() => import("./pages/workspace/WorkspacePage"))
 const SettingsLayout = lazy(() => import("./pages/settings/SettingsLayout"))
 const SettingsIndex = lazy(() => import("./pages/settings/SettingsIndex"))
 const UsersPage = lazy(() => import("./pages/settings/UsersPage"))
 const AiPage = lazy(() => import("./pages/settings/AiPage"))
+const ProjectsPage = lazy(() => import("./pages/settings/ProjectsPage"))
+const WorkersPage = lazy(() => import("./pages/settings/WorkersPage"))
 
 export default function App() {
   const { t } = useTranslation()
@@ -39,6 +42,16 @@ export default function App() {
             }
           />
 
+          {/* A daemon's pairing (device flow): signed in, outside the menu. */}
+          <Route
+            path="/pair"
+            element={
+              <AuthGuard>
+                <PairPage />
+              </AuthGuard>
+            }
+          />
+
           <Route
             element={
               <AuthGuard>
@@ -46,12 +59,14 @@ export default function App() {
               </AuthGuard>
             }
           >
-            <Route path="/" element={<HomePage />} />
+            <Route path="/" element={<WorkspacePage />} />
 
             {/* Settings: one screen, a section per subject. Sections are
                 listed in SettingsLayout (SETTINGS_SECTIONS). */}
             <Route path="/settings" element={<SettingsLayout />}>
               <Route index element={<SettingsIndex />} />
+              <Route path="projects" element={<ProjectsPage />} />
+              <Route path="workers" element={<WorkersPage />} />
               <Route path="ai" element={<AiPage />} />
               <Route
                 path="users"

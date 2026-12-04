@@ -24,6 +24,8 @@ export default defineConfig({
       "/api": {
         target: "http://localhost:5200",
         changeOrigin: false,
+        // The daemon's tunnel (/api/worker/tunnel) is a WebSocket.
+        ws: true,
       },
       // OAuth discovery for AI clients (MCP), served by the API.
       "/.well-known/oauth-": {
