@@ -89,6 +89,11 @@ interface WorkspaceValue {
   /** Resolves when the session is started and open; rejects (after a toast) when the API refuses. */
   createSession: (input: NewSession) => Promise<void>
 
+  /** Whether the new-project dialog is open. */
+  newProjectOpen: boolean
+  startNewProject: () => void
+  closeNewProject: () => void
+
   send: (sessionId: string, text: string) => Promise<void>
   /** Answers what the session waits for: an approval (true/false) or a question (the answer). */
   answer: (sessionId: string, reply: boolean | string) => Promise<void>
@@ -140,6 +145,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [focusedPaneId, setFocusedPaneId] = useState(storedPanes[0].id)
   const [newSessionFor, setNewSessionFor] = useState<string | null>(null)
   const [newSessionGoal, setNewSessionGoal] = useState<string | null>(null)
+  const [newProjectOpen, setNewProjectOpen] = useState(false)
 
   // Until the API has answered, nothing is known to be gone.
   const panes = useMemo(
@@ -318,6 +324,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       },
       closeNewSession: () => setNewSessionFor(null),
       createSession,
+      newProjectOpen,
+      startNewProject: () => setNewProjectOpen(true),
+      closeNewProject: () => setNewProjectOpen(false),
       send,
       answer,
     }),
@@ -332,6 +341,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       newSessionFor,
       newSessionGoal,
       createSession,
+      newProjectOpen,
       send,
       answer,
       actOnProcess,

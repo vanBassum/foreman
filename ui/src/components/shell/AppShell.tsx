@@ -1,8 +1,9 @@
-import { useEffect } from "react"
+import { Suspense, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import { Link, Outlet, useLocation } from "react-router-dom"
 
 import { AppLogo } from "@/components/AppLogo"
+import { Notice } from "@/components/QueryView"
 import {
   SidebarInset,
   SidebarProvider,
@@ -10,6 +11,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 
+import { NewProjectDialog } from "@/pages/projects/NewProjectDialog"
 import { NewSessionDialog } from "@/pages/workspace/NewSessionDialog"
 import { WorkspaceProvider } from "@/pages/workspace/WorkspaceProvider"
 
@@ -45,6 +47,7 @@ function MobileBar() {
  * sessions, the start page shows them.
  */
 export function AppShell() {
+  const { t } = useTranslation()
   return (
     <WorkspaceProvider>
       {/* The dynamic viewport: the height a phone shows now, with or without its browser's bars and keyboard. */}
@@ -52,10 +55,14 @@ export function AppShell() {
         <MainSidebar />
         <SidebarInset className="min-h-0 overflow-hidden">
           <MobileBar />
-          <Outlet />
+          {/* A page still loading keeps the menu and its bar around it. */}
+          <Suspense fallback={<Notice>{t("common.loading")}</Notice>}>
+            <Outlet />
+          </Suspense>
         </SidebarInset>
       </SidebarProvider>
       <NewSessionDialog />
+      <NewProjectDialog />
     </WorkspaceProvider>
   )
 }

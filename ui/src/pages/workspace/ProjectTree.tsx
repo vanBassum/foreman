@@ -1,5 +1,13 @@
 import type { MouseEvent } from "react"
-import { Bot, ChevronRight, FolderGit2, Plus, Users } from "lucide-react"
+import {
+  Bot,
+  ChevronRight,
+  FolderGit2,
+  FolderPlus,
+  LayoutGrid,
+  Plus,
+  Users,
+} from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Link, useLocation, useNavigate } from "react-router-dom"
 
@@ -100,10 +108,22 @@ function SessionRow({
 
 export function ProjectTree() {
   const { t } = useTranslation()
-  const { loaded, failed, projects, sessions, startNewSession } = useWorkspace()
+  const {
+    loaded,
+    failed,
+    projects,
+    sessions,
+    startNewSession,
+    startNewProject,
+  } = useWorkspace()
   const { setOpenMobile } = useSidebar()
   const { pathname } = useLocation()
   const waiting = sessions.filter((s) => s.status === "waiting")
+  // On a phone the dialog comes instead of the sidebar, not over it.
+  const newProject = () => {
+    setOpenMobile(false)
+    startNewProject()
+  }
 
   return (
     <>
@@ -138,10 +158,7 @@ export function ProjectTree() {
         <SidebarGroupContent>
           {loaded && projects.length === 0 && (
             <p className="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
-              {t("workspace.noProjects")}{" "}
-              <Link to="/settings/projects" className="underline">
-                {t("workspace.createProject")}
-              </Link>
+              {t("workspace.noProjects")}
             </p>
           )}
           {failed && (
@@ -150,6 +167,19 @@ export function ProjectTree() {
             </p>
           )}
           <SidebarMenu aria-label={t("rail.projects")}>
+            {/* All projects at a glance; a project itself opens below. */}
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                asChild
+                tooltip={t("rail.allProjects")}
+                isActive={pathname === "/projects"}
+              >
+                <Link to="/projects" onClick={() => setOpenMobile(false)}>
+                  <LayoutGrid />
+                  <span>{t("rail.allProjects")}</span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
             {projects.map((project) => {
               const own = sessions.filter((s) => s.projectId === project.id)
               const waitingHere = own.filter(
@@ -163,11 +193,14 @@ export function ProjectTree() {
                   className="group/collapsible"
                 >
                   <SidebarMenuItem>
-                    {/* The project opens its overview (its goals); the chevron folds its sessions. */}
+                    {/* The project opens its workspace; the chevron folds its sessions. */}
                     <SidebarMenuButton
                       asChild
                       tooltip={project.name}
-                      isActive={pathname === `/projects/${project.id}`}
+                      isActive={
+                        pathname === `/projects/${project.id}` ||
+                        pathname.startsWith(`/projects/${project.id}/`)
+                      }
                       className="group-has-data-[sidebar=menu-action]/menu-item:pr-14"
                     >
                       <Link
@@ -224,6 +257,16 @@ export function ProjectTree() {
                 </Collapsible>
               )
             })}
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                tooltip={t("projects.new")}
+                className="text-muted-foreground"
+                onClick={newProject}
+              >
+                <FolderPlus />
+                <span>{t("projects.new")}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
