@@ -36,6 +36,9 @@ namespace Foreman.Api.Data.Migrations
                     b.Property<Guid?>("CheckoutId")
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("ContextLimit")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("ContextTokens")
                         .HasColumnType("integer");
 
@@ -50,6 +53,10 @@ namespace Foreman.Api.Data.Migrations
 
                     b.Property<long>("HandledThroughMessageId")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("Model")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid");

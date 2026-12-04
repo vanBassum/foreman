@@ -149,6 +149,8 @@ public sealed class WorkerTests : IDisposable
         Assert.Null(job.Checkout);
         Assert.Equal("Add a health check.", Assert.Single(job.Messages).Text);
         Assert.Equal("ann@example.com", job.Messages[0].From);
+        // Nothing chosen: the default model and context limit.
+        Assert.Equal(("claude-opus-5-5", 400_000), (job.Model, job.ContextLimit));
 
         await Read<CheckoutDto>(await Daemon($"/api/worker/sessions/{session.Id}/checkout", token, new { path = "/work/foreman/s1", branch = "foreman/s1" }));
         await Read<AgentMessageResultDto>(await Daemon($"/api/worker/sessions/{session.Id}/messages", token, new { text = "Done.", steps = new[] { "Edit api/Program.cs" } }));

@@ -100,8 +100,12 @@ export interface Session {
   updatedAt: string
   /** How much of its context the agent's conversation fills; null until a worker reports it. */
   contextTokens: number | null
-  /** How many tokens the agent's model holds. */
+  /** How many tokens the agent's context holds: the model's window, or the session's context limit when smaller. */
   contextWindow: number | null
+  /** The model the agent runs on, e.g. "claude-opus-5-5". */
+  model: string
+  /** How many tokens the agent's conversation may grow to before it is compacted. */
+  contextLimit: number
   /** The goal of the project it works towards; null for none. */
   goalId: string | null
 }

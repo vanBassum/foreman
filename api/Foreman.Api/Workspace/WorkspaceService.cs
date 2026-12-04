@@ -61,7 +61,9 @@ public sealed record ActorDto(
 public sealed record WaitDto(WaitKind Kind, string Text);
 
 /// <param name="ContextTokens">How much of its context the agent's conversation fills; null until a worker reports it.</param>
-/// <param name="ContextWindow">How many tokens the agent's model holds.</param>
+/// <param name="ContextWindow">How many tokens the agent's context holds: the model's window, or the session's context limit when that is smaller.</param>
+/// <param name="Model">The model the agent runs on.</param>
+/// <param name="ContextLimit">How many tokens the agent's conversation may grow to before it is compacted.</param>
 public sealed record SessionDto(
     Guid Id,
     Guid ProjectId,
@@ -75,7 +77,9 @@ public sealed record SessionDto(
     DateTime UpdatedAt,
     int? ContextTokens = null,
     int? ContextWindow = null,
-    Guid? GoalId = null);
+    Guid? GoalId = null,
+    string Model = AgentModels.DefaultModel,
+    int ContextLimit = AgentModels.DefaultContextLimit);
 
 public sealed record MessageDto(long Id, ActorDto Author, string Text, IReadOnlyList<string> Steps, DateTime CreatedAt);
 
@@ -670,8 +674,10 @@ public sealed partial class WorkspaceService(
     /// <param name="workerId">The worker that must do it; null for whichever comes first of the user's own and those lent to the project.</param>
     /// <param name="goalId">A goal of the project the session works towards; null for none.</param>
     public async Task<SessionDto> StartSession(Acting acting, Guid projectId, Guid? workerId, string? title, string? message, CancellationToken ct,
-        Guid? goalId = null)
+        Guid? goalId = null, string? model = null, int? contextLimit = null)
     {
+        var chosenModel = AgentModels.ParseModel(model);
+        var chosenLimit = AgentModels.ParseContextLimit(contextLimit);
         if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct))
             throw WorkspaceException.NotFound("project");
         // The user's own worker, or one lent to the project.
@@ -695,9 +701,27 @@ public sealed partial class WorkspaceService(
             CreatedAt = now,
             UpdatedAt = now,
             GoalId = goalId,
+            Model = AgentModels.ModelOf(chosenModel),
+            ContextLimit = AgentModels.ContextLimitOf(chosenLimit),
         };
         session.Messages.Add(NewMessage(acting, text, now));
         db.AgentSessions.Add(session);
+        await db.SaveChangesAsync(ct);
+        return await GetSession(acting, session.Id, ct);
+    }
+
+    /// <summary>
+    /// Sets the model and context limit a session's agent runs with, from its
+    /// next turn on. What is left out stays as it is.
+    /// </summary>
+    public async Task<SessionDto> SetSessionModel(Acting acting, Guid sessionId, string? model, int? contextLimit, CancellationToken ct)
+    {
+        var chosenModel = AgentModels.ParseModel(model);
+        var chosenLimit = AgentModels.ParseContextLimit(contextLimit);
+        var session = await FindSession(acting, sessionId, ct);
+        if (chosenModel is not null) session.Model = chosenModel;
+        if (chosenLimit is not null) session.ContextLimit = chosenLimit;
+        session.UpdatedAt = Now;
         await db.SaveChangesAsync(ct);
         return await GetSession(acting, session.Id, ct);
     }
@@ -820,8 +844,10 @@ public sealed partial class WorkspaceService(
         s.CreatedAt,
         s.UpdatedAt,
         s.ContextTokens,
-        s.ContextWindow,
-        s.GoalId);
+        s.ContextWindow is { } window ? Math.Min(window, AgentModels.ContextLimitOf(s.ContextLimit)) : null,
+        s.GoalId,
+        AgentModels.ModelOf(s.Model),
+        AgentModels.ContextLimitOf(s.ContextLimit));
 
     private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names) => new(
         m.Id,

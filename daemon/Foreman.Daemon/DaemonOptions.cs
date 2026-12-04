@@ -57,6 +57,6 @@ public sealed class ClaudeOptions
     /// </summary>
     public string PermissionMode { get; set; } = "bypassPermissions";
 
-    /// <summary>A model to use instead of Claude Code's default, e.g. "sonnet".</summary>
+    /// <summary>A model to use instead of Claude Code's default, e.g. "sonnet", when Foreman does not choose one for the session.</summary>
     public string? Model { get; set; }
 }

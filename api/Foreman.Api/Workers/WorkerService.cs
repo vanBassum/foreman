@@ -30,7 +30,9 @@ public sealed record JobMessageDto(long Id, string From, string Text);
 /// <summary>
 /// A session for the daemon to work on: the project's repositories, the
 /// working folder it has on this worker (null the first time), and the
-/// messages to pass on to the agent.
+/// messages to pass on to the agent. <see cref="Model"/> and
+/// <see cref="ContextLimit"/>: what the agent runs on, and how far its
+/// conversation may grow before it is compacted.
 /// </summary>
 public sealed record WorkerJobDto(
     Guid SessionId,
@@ -40,7 +42,9 @@ public sealed record WorkerJobDto(
     string? AgentSessionId,
     IReadOnlyList<JobMessageDto> Messages,
     string? Title = null,
-    Guid ProjectId = default);
+    Guid ProjectId = default,
+    string? Model = null,
+    int? ContextLimit = null);
 
 /// <summary><see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.</summary>
 public sealed record PollResultDto(
@@ -262,7 +266,9 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             session.AgentSessionId,
             messages.Select(m => new JobMessageDto(m.Id, From(m), m.Text)).ToList(),
             session.Title,
-            project.Id);
+            project.Id,
+            AgentModels.ModelOf(session.Model),
+            AgentModels.ContextLimitOf(session.ContextLimit));
     }
 
     /// <summary>The project of each of these sessions, for processes a daemon reports by session only.</summary>

@@ -29,7 +29,9 @@ import { ProcessDot } from "./ProcessBits"
 import type { Message, Process, Session } from "./model"
 import {
   ContextMeter,
+  modelName,
   StartedBy,
+  tokens,
   useClockTime,
   useTimeAgo,
 } from "./SessionBits"
@@ -172,6 +174,14 @@ export function SessionInfo({
             </span>
           )}
         </Row>
+        {session.model ? (
+          <Row label={t("details.model")}>
+            {t("details.modelValue", {
+              model: modelName(session.model),
+              limit: tokens(session.contextLimit),
+            })}
+          </Row>
+        ) : null}
         {session.contextTokens ? (
           <Row label={t("details.context")}>
             <ContextMeter session={session} className="px-0" />

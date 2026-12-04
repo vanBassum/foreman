@@ -219,6 +219,37 @@ public class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task An_ai_chooses_the_model_and_context_limit_of_a_session()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        await Tool(token, "create_project", new { name = "SourFace" });
+
+        var options = (await Tool(token, "list_models"))!;
+        Assert.Equal(("claude-opus-5-5", 400_000), (options["defaultModel"]!.GetValue<string>(), options["defaultContextLimit"]!.GetValue<int>()));
+        Assert.Contains("claude-sonnet-5-5", options["models"]!.AsArray().Select(m => m!["id"]!.GetValue<string>()));
+        Assert.Contains(1_000_000, options["contextLimits"]!.AsArray().Select(l => l!["tokens"]!.GetValue<int>()));
+
+        var plain = (await Tool(token, "start_session", new { project = "SourFace", message = "Go." }))!;
+        Assert.Equal(("claude-opus-5-5", 400_000), (plain["model"]!.GetValue<string>(), plain["contextLimit"]!.GetValue<int>()));
+
+        var chosen = (await Tool(token, "start_session", new { project = "SourFace", message = "Go.", model = "Sonnet", contextLimit = 1_000_000 }))!;
+        Assert.Equal(("claude-sonnet-5-5", 1_000_000), (chosen["model"]!.GetValue<string>(), chosen["contextLimit"]!.GetValue<int>()));
+        Assert.Contains("model_invalid", await ToolError(token, "start_session", new { project = "SourFace", message = "Go.", model = "gpt-5" }));
+        Assert.Contains("context_limit_invalid", await ToolError(token, "start_session", new { project = "SourFace", message = "Go.", contextLimit = 50_000 }));
+
+        // Changed for the next turn; what is left out stays.
+        var id = plain["id"]!.GetValue<Guid>();
+        var changed = (await Tool(token, "set_session_model", new { sessionId = id, contextLimit = 200_000 }))!;
+        Assert.Equal(("claude-opus-5-5", 200_000), (changed["model"]!.GetValue<string>(), changed["contextLimit"]!.GetValue<int>()));
+        changed = (await Tool(token, "set_session_model", new { sessionId = id, model = "claude-haiku-5-5" }))!;
+        Assert.Equal(("claude-haiku-5-5", 200_000), (changed["model"]!.GetValue<string>(), changed["contextLimit"]!.GetValue<int>()));
+
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("session_not_found", await ToolError(bobs, "set_session_model", new { sessionId = id, model = "opus" }));
+    }
+
+    [Fact]
     public async Task An_ai_keeps_a_projects_goals_and_links_sessions_to_them()
     {
         var p = await Join("ann@example.com");

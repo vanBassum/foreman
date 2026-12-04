@@ -14,6 +14,14 @@ public sealed class AgentTranscriptTests
     private static string Text(string text) =>
         Json($"{{'type':'assistant','message':{{'content':[{{'type':'text','text':'{text}'}}]}}}}");
 
+    [Theory]
+    [InlineData(1_000_000, 400_000, 400_000)]
+    [InlineData(200_000, 400_000, 200_000)]
+    [InlineData(null, 400_000, 400_000)]
+    [InlineData(1_000_000, null, 1_000_000)]
+    public void The_reported_context_window_is_the_sessions_limit_when_smaller(int? model, int? limit, int? expected) =>
+        Assert.Equal(expected, SessionRunner.ContextWindow(model, limit));
+
     [Fact]
     public void It_knows_how_full_the_context_is_and_how_much_it_holds()
     {

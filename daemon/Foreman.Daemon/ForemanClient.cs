@@ -35,7 +35,9 @@ public sealed record Job(
     string? AgentSessionId,
     IReadOnlyList<JobMessage> Messages,
     string? Title = null,
-    Guid ProjectId = default)
+    Guid ProjectId = default,
+    string? Model = null,
+    int? ContextLimit = null)
 {
     /// <summary>The project's id; a Foreman from before it was sent gives the session's, so each session is a project of its own.</summary>
     public Guid Project => ProjectId == Guid.Empty ? SessionId : ProjectId;

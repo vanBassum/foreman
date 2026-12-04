@@ -215,6 +215,12 @@ public sealed class AgentSession
     /// <summary>How many tokens the agent's model holds in its context.</summary>
     public int? ContextWindow { get; set; }
 
+    /// <summary>The model the agent runs on (Claude Code's --model); null for the default.</summary>
+    public string? Model { get; set; }
+
+    /// <summary>How many tokens the agent's conversation may grow to before it is compacted; null for the default.</summary>
+    public int? ContextLimit { get; set; }
+
     /// <summary>The last message the agent has had; later ones from people are still to do.</summary>
     public long HandledThroughMessageId { get; set; }
 
