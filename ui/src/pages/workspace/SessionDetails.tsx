@@ -5,10 +5,10 @@ import {
   ExternalLink,
   FolderGit2,
   GitBranch,
+  Plus,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 
@@ -16,32 +16,22 @@ import { appUrl, mentionedPorts } from "./apps"
 import { ProcessDot } from "./ProcessBits"
 
 import type { Message, Session } from "./model"
-import { StartedBy, StatusBadge, useClockTime, useTimeAgo } from "./SessionBits"
+import { StartedBy, useClockTime, useTimeAgo } from "./SessionBits"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /** How many of the agent's last steps the activity list shows. */
-const ACTIVITY = 8
+const ACTIVITY = 5
 
 /* -------------------------------------------------------------------------- */
 /*  Beside a session, when there is room: its project and repositories, where */
 /*  and since when it runs, and what the agent did last.                      */
 /* -------------------------------------------------------------------------- */
 
-function Block({
-  title,
-  count,
-  children,
-}: {
-  title: string
-  count?: number
-  children: ReactNode
-}) {
+/** A quiet section: a small muted heading, no rules between them. */
+function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-2 border-b px-4 py-3 last:border-b-0">
-      <h3 className="flex items-center gap-2 text-sm font-semibold">
-        {title}
-        {count !== undefined && <Badge variant="secondary">{count}</Badge>}
-      </h3>
+    <section className="flex flex-col gap-2 px-4 py-3">
+      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
       {children}
     </section>
   )
@@ -85,26 +75,16 @@ export function SessionDetails({
     >
       <Block title={t("details.project")}>
         <p className="truncate text-sm font-medium">{project?.name}</p>
-      </Block>
-
-      <Block
-        title={t("details.repositories")}
-        count={project?.repositories.length ?? 0}
-      >
         {project?.repositories.length ? (
-          <ul className="flex flex-col gap-2">
+          <ul className="flex flex-col gap-1.5">
             {project.repositories.map((r) => (
-              <li key={r.id} className="flex items-center gap-2 text-xs">
-                <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{r.name}</span>
-                  <span
-                    className="block truncate text-muted-foreground"
-                    title={r.url}
-                  >
-                    {r.url}
-                  </span>
-                </span>
+              <li
+                key={r.id}
+                className="flex items-center gap-2 text-xs"
+                title={r.url}
+              >
+                <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{r.name}</span>
               </li>
             ))}
           </ul>
@@ -116,9 +96,6 @@ export function SessionDetails({
       </Block>
 
       <Block title={t("details.session")}>
-        <Row label={t("details.status")}>
-          <StatusBadge status={session.status} />
-        </Row>
         <Row label={t("details.started")}>{clock(session.createdAt)}</Row>
         <Row label={t("details.startedBy")}>
           <StartedBy actor={session.startedBy} />
@@ -148,10 +125,10 @@ export function SessionDetails({
 
       <Block title={t("details.activity")}>
         {activity.length ? (
-          <ul className="flex flex-col gap-2">
+          <ul className="flex flex-col gap-1.5">
             {activity.map((a, i) => (
               <li key={i} className="flex items-center gap-2 text-xs">
-                <CircleCheck className="size-4 shrink-0 text-primary" />
+                <CircleCheck className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate" title={a.step}>
                   {a.step}
                 </span>
@@ -216,6 +193,7 @@ function Apps({
   const { t } = useTranslation()
   const { processes } = useWorkspace()
   const [port, setPort] = useState("")
+  const [asking, setAsking] = useState(false)
   const own = processes.filter((p) => p.sessionId === sessionId)
   const served = new Set(
     own.filter((p) => p.status === "running").flatMap((p) => p.ports)
@@ -269,6 +247,10 @@ function Apps({
           ))}
         </ul>
       )}
+      {own.length === 0 && mentioned.length === 0 && (
+        <p className="text-xs text-muted-foreground">{t("details.appsHint")}</p>
+      )}
+      {asking ? (
       <form
         className="flex gap-1.5"
         onSubmit={(e) => {
@@ -282,8 +264,10 @@ function Apps({
         }}
       >
         <Input
+          autoFocus
           value={port}
           onChange={(e) => setPort(e.target.value.trim())}
+          onKeyDown={(e) => e.key === "Escape" && setAsking(false)}
           inputMode="numeric"
           placeholder={t("details.port")}
           aria-label={t("details.port")}
@@ -293,7 +277,16 @@ function Apps({
           {t("details.open")}
         </Button>
       </form>
-      <p className="text-xs text-muted-foreground">{t("details.appsHint")}</p>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setAsking(true)}
+          className="flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+        >
+          <Plus className="size-3.5" />
+          {t("details.otherPort")}
+        </button>
+      )}
     </Block>
   )
 }

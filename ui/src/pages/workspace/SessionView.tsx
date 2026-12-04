@@ -52,13 +52,16 @@ function AgentIcon() {
   )
 }
 
+/** What the agent did: small and muted, under what it said. */
 function Steps({ steps }: { steps: string[] }) {
   return (
-    <ul className="flex flex-col divide-y rounded-lg border bg-card text-sm">
+    <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
       {steps.map((step, i) => (
-        <li key={i} className="flex items-center gap-2 px-3 py-1.5">
-          <CircleCheck className="size-4 shrink-0 text-primary" />
-          <span className="min-w-0 truncate">{step}</span>
+        <li key={i} className="flex items-center gap-2">
+          <CircleCheck className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate" title={step}>
+            {step}
+          </span>
         </li>
       ))}
     </ul>
@@ -96,10 +99,10 @@ function MessageItem({
     return (
       <div className="flex gap-3">
         <div className="w-7 shrink-0">{first && <AgentIcon />}</div>
-        <div className="flex max-w-[85%] min-w-0 flex-col gap-1.5">
+        <div className="flex max-w-[85%] min-w-0 flex-col gap-2">
           {header}
           {message.text && (
-            <div className="rounded-lg border bg-card px-3 py-2">
+            <div className="pt-0.5">
               <Markdown
                 href={(href) => {
                   const app = workerId ? localApp(href) : null
@@ -309,7 +312,7 @@ export function SessionView({ session }: { session: Session }) {
             </span>
           </h2>
           {checkout && (
-            <Chip icon={<GitBranch />} mono>
+            <Chip icon={<GitBranch />} mono className="@4xl:hidden">
               {checkout.branch}
             </Chip>
           )}
@@ -317,6 +320,7 @@ export function SessionView({ session }: { session: Session }) {
             <Chip
               icon={<Monitor />}
               title={worker.online ? undefined : t("workspace.workerOffline")}
+              className="@4xl:hidden"
             >
               <span className={cn(!worker.online && "text-muted-foreground")}>
                 {worker.name}
@@ -376,19 +380,22 @@ function Chip({
   icon,
   mono,
   title,
+  className,
   children,
 }: {
   icon: ReactNode
   mono?: boolean
   title?: string
+  className?: string
   children: ReactNode
 }) {
   return (
     <span
       title={title}
       className={cn(
-        "inline-flex h-6 max-w-48 shrink-0 items-center gap-1.5 rounded-md border bg-card px-2 text-xs [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
-        mono && "font-mono"
+        "inline-flex h-6 max-w-48 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
+        mono && "font-mono",
+        className
       )}
     >
       {icon}
