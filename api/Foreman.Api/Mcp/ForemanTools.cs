@@ -4,6 +4,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
+using Foreman.Api.Forwarding;
 using Foreman.Api.Workers;
 using Foreman.Api.Workspace;
 
@@ -27,6 +28,9 @@ public sealed record ProcessInfoDto(
     int? ExitCode,
     IReadOnlyList<AppDto> Apps);
 
+/// <summary>A link that opens a running app for whoever has it, until <see cref="ExpiresAt"/>.</summary>
+public sealed record AppLinkDto(string Url, int Port, DateTimeOffset ExpiresAt);
+
 public sealed record ProcessOutputDto(Guid Id, string Name, ProcessStatus Status, IReadOnlyList<string> Lines);
 
 /// <summary>A worker with what is on it: working folders, processes, and the sessions not yet done.</summary>
@@ -43,7 +47,11 @@ public sealed record WorkerDetailDto(
 /// the machine.
 /// </summary>
 [McpServerToolType]
-public sealed class ForemanTools(IHttpContextAccessor http, WorkspaceService workspace, IOptions<AuthSettings> auth)
+public sealed class ForemanTools(
+    IHttpContextAccessor http,
+    WorkspaceService workspace,
+    IOptions<AuthSettings> auth,
+    Forwarding.Forwarding forwarding)
 {
     public const string ServerInstructions =
         "Foreman runs coding-agent sessions in projects, on workers (machines). " +
@@ -52,7 +60,8 @@ public sealed class ForemanTools(IHttpContextAccessor http, WorkspaceService wor
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
         "A session in status 'waiting' needs an answer: answer_session. " +
-        "Agents run dev servers as processes: list_processes gives them with links to open their apps, process_output their output. " +
+        "Agents run dev servers as processes: list_processes gives them with links for the user's browser, process_output their output, " +
+        "and app_link a link you can fetch or browse yourself to test an app. " +
         "The tools act with the rights of the person who connected you, and everything you do shows as done by you on their behalf.";
 
     /// <summary>Lines process_output returns when not asked for a number.</summary>
@@ -269,6 +278,26 @@ public sealed class ForemanTools(IHttpContextAccessor http, WorkspaceService wor
         [Description("Only the processes of this session.")] Guid? sessionId = null,
         CancellationToken ct = default) =>
         Run(async () => (await workspace.ListProcesses(Acting, sessionId, null, ct)).Select(ToInfo).ToList());
+
+    [McpServerTool(Name = "app_link", Destructive = false),
+     Description("A link to a running app (a dev server of a process) that you can fetch or open in a browser yourself, to test it. " +
+                 "It needs no sign-in: it works for whoever has it, for 15 minutes, for this app only. " +
+                 "The links in list_processes are for the user's own browser.")]
+    public Task<AppLinkDto> AppLink(
+        Guid processId,
+        [Description("The port; leave out for the process's first.")] int? port = null,
+        [Description("The page to open, e.g. /about. Leave out for /.")] string? path = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var p = await workspace.FindProcess(Acting, processId, ct);
+            if (p.Status != ProcessStatus.Running) throw WorkspaceException.Conflict("process_not_running");
+            var chosen = port ?? (p.Ports.Count > 0 ? p.Ports[0] : 0);
+            if (!p.Ports.Contains(chosen)) throw WorkspaceException.Invalid("port_not_listening");
+            var target = path is { Length: > 0 } x && x[0] == '/' && !x.StartsWith("//") && !x.StartsWith("/\\") ? x : "/";
+            var (url, expires) = forwarding.NewAppLink(Acting.UserId, new AppAddress(p.WorkerId, chosen), target);
+            return new AppLinkDto(url, chosen, expires);
+        });
 
     [McpServerTool(Name = "process_output", ReadOnly = true),
      Description("The last lines a process printed (stdout and stderr together).")]

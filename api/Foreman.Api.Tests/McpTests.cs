@@ -243,6 +243,22 @@ public class McpTests : IDisposable
         var bobs = await Connect(await Join("bob@example.com"));
         Assert.Contains("process_not_found", await ToolError(bobs, "stop_process", new { processId }));
 
+        // A link the AI fetches itself: no sign-in, more than once, then no more.
+        var link = (await Tool(token, "app_link", new { processId, path = "/play?seed=1" }))!["url"]!.GetValue<string>();
+        Assert.StartsWith($"https://5173-{workerId:N}.foreman.test/__foreman/sign-in?ticket=", link);
+        for (var i = 0; i < 2; i++)
+        {
+            var opened = await _client.GetAsync(link);
+            // Let in: the worker has no tunnel, so the app itself cannot answer.
+            Assert.Equal(HttpStatusCode.BadGateway, opened.StatusCode);
+            Assert.StartsWith("__Host-foreman-app=", Assert.Single(opened.Headers.GetValues("Set-Cookie")));
+        }
+        Assert.Contains("port_not_listening", await ToolError(token, "app_link", new { processId, port = 22 }));
+        Assert.Contains("process_not_found", await ToolError(bobs, "app_link", new { processId }));
+        _factory.Clock.Advance(Foreman.Api.Forwarding.Forwarding.AppLinkLifetime + TimeSpan.FromSeconds(1));
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(link)).StatusCode);
+        processes.Reported(workerId, [new(processId, sessionId, "ui", "npm run dev", "ui", Foreman.Api.Workers.ProcessStatus.Running, null, [5173], [])]);
+
         await Tool(token, "restart_process", new { processId });
         var commands = processes.Reported(workerId, []);
         Assert.Equal(new Foreman.Api.Workers.ProcessCommandDto(processId, "restart"), Assert.Single(commands));

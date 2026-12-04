@@ -66,7 +66,7 @@ The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI do on the user's beh
 - repositories: `add_repository`, `update_repository`, `remove_repository`
 - workers: `list_workers`, `get_worker`, `rename_worker`, `remove_worker`
 - sessions: `list_sessions`, `get_session`, `start_session` (optionally on one worker), `send_message` (also resumes an idle or failed session), `answer_session`
-- processes: `list_processes` (with a link per port to open the app), `process_output`, `stop_process`, `restart_process`, `remove_process`
+- processes: `list_processes` (with a link per port to open the app in the user's browser), `app_link` (a 15-minute link the AI can fetch or browse itself, to test an app), `process_output`, `stop_process`, `restart_process`, `remove_process`
 - `who_am_i`
 
 Pairing a worker stays with the person at the machine. What an AI does shows in the UI as done by that AI for that user.

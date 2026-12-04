@@ -38,6 +38,9 @@ public sealed partial class Forwarding(
     TimeProvider clock)
 {
     public static readonly TimeSpan TicketLifetime = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long a link for an AI (<see cref="NewAppLink"/>) opens its app.</summary>
+    public static readonly TimeSpan AppLinkLifetime = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan AccessLifetime = TimeSpan.FromHours(12);
     public const string SignInPath = "/__foreman/sign-in";
 
@@ -46,7 +49,11 @@ public sealed partial class Forwarding(
     private readonly ConcurrentDictionary<string, Ticket> _tickets = new();
     private readonly ConcurrentDictionary<Guid, TunnelMux> _tunnels = new();
 
-    private sealed record Ticket(Guid UserId, AppAddress App, string Path, DateTimeOffset Expires);
+    /// <param name="Direct">An AI's link: reusable until it expires, and it serves the page itself rather than a redirect.</param>
+    private sealed record Ticket(Guid UserId, AppAddress App, string Path, DateTimeOffset Expires, bool Direct = false);
+
+    /// <summary>A ticket taken on an app's sign-in path: whom it signs in, where to, and whether to serve that at once.</summary>
+    public sealed record TakenTicket(Guid UserId, string Path, bool Direct);
 
     public bool Secure => _base.Scheme == Uri.UriSchemeHttps;
 
@@ -76,25 +83,52 @@ public sealed partial class Forwarding(
     /// One use, one minute: carries the signed-in user from Foreman's host to
     /// the app's, where Foreman's own cookie does not go.
     /// </summary>
-    public string NewTicket(Guid userId, AppAddress app, string path)
+    public string NewTicket(Guid userId, AppAddress app, string path) =>
+        Add(new Ticket(userId, app, path, clock.GetUtcNow() + TicketLifetime));
+
+    /// <summary>
+    /// A link an AI fetches or hands to a browser to test an app: it opens
+    /// that one app as the user, for <see cref="AppLinkLifetime"/>, as often as
+    /// needed, and serves the page itself, as a fetcher need not carry a cookie
+    /// over a redirect. Whoever has it can open the app until then.
+    /// </summary>
+    public (string Url, DateTimeOffset Expires) NewAppLink(Guid userId, AppAddress app, string path)
+    {
+        var expires = clock.GetUtcNow() + AppLinkLifetime;
+        var ticket = Add(new Ticket(userId, app, path, expires, Direct: true));
+        return ($"{Origin(app)}{SignInPath}?ticket={ticket}", expires);
+    }
+
+    private string Add(Ticket ticket)
     {
         var now = clock.GetUtcNow();
         foreach (var (key, old) in _tickets)
             if (old.Expires < now) _tickets.TryRemove(key, out _);
-        var ticket = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        _tickets[ticket] = new Ticket(userId, app, path, now + TicketLifetime);
-        return ticket;
+        var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        _tickets[id] = ticket;
+        return id;
     }
 
-    public (Guid UserId, string Path)? TakeTicket(string? ticket, AppAddress app)
+    /// <summary>A browser's ticket works once; an AI's link until it expires.</summary>
+    public TakenTicket? TakeTicket(string? ticket, AppAddress app)
     {
-        if (ticket is null || !_tickets.TryRemove(ticket, out var found)) return null;
+        if (ticket is null || !_tickets.TryGetValue(ticket, out var found)) return null;
+        if (!found.Direct) _tickets.TryRemove(ticket, out _);
         if (found.Expires < clock.GetUtcNow() || found.App != app) return null;
-        return (found.UserId, found.Path);
+        return new TakenTicket(found.UserId, found.Path, found.Direct);
     }
 
-    public string Protect(Guid userId, AppAddress app) =>
-        _protector.Protect($"{userId:N}|{app.Label}", clock.GetUtcNow() + AccessLifetime);
+    /// <summary>A path as a ticket carries it ("/x?y=1"), for <see cref="Path"/> and <see cref="QueryString"/>.</summary>
+    public static (PathString Path, QueryString Query) SplitPath(string path)
+    {
+        var q = path.IndexOf('?');
+        return q < 0
+            ? (PathString.FromUriComponent(path), QueryString.Empty)
+            : (PathString.FromUriComponent(path[..q]), new QueryString(path[q..]));
+    }
+
+    public string Protect(Guid userId, AppAddress app, TimeSpan? lifetime = null) =>
+        _protector.Protect($"{userId:N}|{app.Label}", clock.GetUtcNow() + (lifetime ?? AccessLifetime));
 
     /// <summary>The user an access cookie is for, if it is valid and for this app.</summary>
     public Guid? Unprotect(string? cookie, AppAddress app)

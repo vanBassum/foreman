@@ -32,6 +32,7 @@ public sealed partial class ForwardingMiddleware(
     private async Task Handle(HttpContext context, AppAddress app)
     {
         var request = context.Request;
+        Guid? signedIn = null;
         if (request.Path == Forwarding.SignInPath)
         {
             if (forwarding.TakeTicket(request.Query["ticket"], app) is not { } taken)
@@ -39,20 +40,26 @@ public sealed partial class ForwardingMiddleware(
                 await Page(context, StatusCodes.Status403Forbidden, "This link has expired or was used already. Open the app again from Foreman.");
                 return;
             }
-            context.Response.Cookies.Append(forwarding.CookieName, forwarding.Protect(taken.UserId, app), new CookieOptions
+            context.Response.Cookies.Append(forwarding.CookieName, forwarding.Protect(taken.UserId, app, taken.Direct ? Forwarding.AppLinkLifetime : null), new CookieOptions
             {
                 HttpOnly = true,
                 Secure = forwarding.Secure,
                 SameSite = SameSiteMode.Lax,
                 Path = "/",
-                MaxAge = Forwarding.AccessLifetime,
+                MaxAge = taken.Direct ? Forwarding.AppLinkLifetime : Forwarding.AccessLifetime,
             });
             context.Response.Headers.CacheControl = "no-store";
-            context.Response.Redirect(taken.Path);
-            return;
+            if (!taken.Direct)
+            {
+                context.Response.Redirect(taken.Path);
+                return;
+            }
+            // An AI's link: the page itself, here and now.
+            (request.Path, request.QueryString) = Forwarding.SplitPath(taken.Path);
+            signedIn = taken.UserId;
         }
 
-        if (forwarding.Unprotect(request.Cookies[forwarding.CookieName], app) is not { } userId
+        if ((signedIn ?? forwarding.Unprotect(request.Cookies[forwarding.CookieName], app)) is not { } userId
             || !await Allowed(context, userId, app))
         {
             // A page opened without access (a bookmark, an expired cookie): Foreman hands out a new ticket.
