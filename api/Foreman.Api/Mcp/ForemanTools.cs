@@ -38,12 +38,16 @@ public sealed record AppLinkDto(string Url, int Port, DateTimeOffset ExpiresAt);
 
 public sealed record ProcessOutputDto(Guid Id, string Name, ProcessStatus Status, IReadOnlyList<string> Lines);
 
-/// <summary>A worker with what is on it: working folders, processes, and the sessions not yet done.</summary>
+/// <summary>
+/// A worker with what is on it: working folders, processes, the sessions not
+/// yet done, and its slots (how many sessions it runs at once, and runs now).
+/// </summary>
 public sealed record WorkerDetailDto(
     WorkerDto Worker,
     IReadOnlyList<CheckoutDto> Checkouts,
     IReadOnlyList<ProcessInfoDto> Processes,
-    IReadOnlyList<SessionDto> ActiveSessions);
+    IReadOnlyList<SessionDto> ActiveSessions,
+    WorkerSlotsDto? Slots = null);
 
 /// <summary>
 /// The MCP tools on /api/mcp, with the rights of the signed-in user: what the
@@ -55,6 +59,7 @@ public sealed record WorkerDetailDto(
 public sealed class ForemanTools(
     IHttpContextAccessor http,
     WorkspaceService workspace,
+    QueueDiagnostics queue,
     IOptions<AuthSettings> auth,
     Forwarding.Forwarding forwarding)
 {
@@ -66,6 +71,7 @@ public sealed class ForemanTools(
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
         "A session in status 'waiting' needs an answer: answer_session. " +
+        "A session that stays queued: queue_status says why (a full or offline worker, its place in line). " +
         "Keep sessions focused: a session's agent carries its whole conversation along, and contextTokens of contextWindow says how full it is. " +
         "Start a new session (start_session, with a short summary of what it needs to know) for a new piece of work, " +
         "and when a session's context is more than about half full; send_message only for follow-ups on the same work. " +
@@ -238,7 +244,8 @@ public sealed class ForemanTools(
     public Task<List<WorkerDto>> ListWorkers(CancellationToken ct) => workspace.ListWorkers(Acting, ct);
 
     [McpServerTool(Name = "get_worker", ReadOnly = true),
-     Description("A worker with its working folders, its processes and the sessions on it that are not done.")]
+     Description("A worker with its working folders, its processes, the sessions on it that are not done, " +
+                 "and its slots: how many sessions it runs at once (capacity, as its daemon reported it at its last poll), how many run now, and how many are free.")]
     public Task<WorkerDetailDto> GetWorker(
         [Description("Worker id or name.")] string worker,
         CancellationToken ct = default) =>
@@ -251,7 +258,26 @@ public sealed class ForemanTools(
                 found,
                 await workspace.ListCheckouts(acting, found.Id, ct),
                 (await workspace.ListProcesses(acting, null, null, found.Id, ct)).Select(ToInfo).ToList(),
-                sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed)).ToList());
+                sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed)).ToList(),
+                queue.Slots(found.Id, sessions.Select(s => s.Id).ToHashSet()));
+        });
+
+    [McpServerTool(Name = "queue_status", ReadOnly = true),
+     Description("Why queued sessions wait, without changing anything. Per worker: its slots (capacity: how many sessions its daemon runs at once, " +
+                 "its Foreman:Capacity setting, 2 unless set, at most 8; running and free, as of its last poll every few seconds), " +
+                 "how many queued sessions it may take, and the scheduler's recent events there (sessions taken up, slots freed, sessions queued again). " +
+                 "Per queued session: the worker most likely to take it, its place in line there (1 is next; a worker takes the longest unchanged first, " +
+                 "so a message to a queued session puts it at the back), and the reason it waits: next_up (a slot is free, taken within seconds), " +
+                 "behind_others, worker_full (wait for a running session to end its turn), no_slot_report (the daemon has not polled lately), " +
+                 "worker_offline, or no_worker. The worker's own console log is not sent to Foreman.")]
+    public Task<QueueStatusDto> QueueStatus(
+        [Description("Worker id or name. Leave out for all the user's workers.")] string? worker = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            Guid? workerId = worker is null ? null : (await workspace.ResolveWorker(acting, worker, ct)).Id;
+            return await queue.Status(acting, workerId, ct);
         });
 
     [McpServerTool(Name = "rename_worker", Destructive = false), Description("Gives a worker a new name.")]

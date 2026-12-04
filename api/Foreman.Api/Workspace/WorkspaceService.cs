@@ -135,6 +135,7 @@ public sealed class WorkspaceService(
     TimeProvider clock,
     AuditLog audit,
     WorkerProcesses processes,
+    WorkerSlots slots,
     Forwarding.Forwarding forwarding)
 {
     /// <summary>A worker counts as online this long after its last sign of life.</summary>
@@ -589,6 +590,7 @@ public sealed class WorkspaceService(
         // open, and with it the apps and their WebSockets: close it now.
         forwarding.Revoke(worker.Id);
         processes.Forget(worker.Id);
+        slots.Forget(worker.Id);
     }
 
     public static string ValidWorkerName(string? raw)

@@ -218,6 +218,84 @@ public class McpTests : IDisposable
         Assert.Empty((await Tool(token, "list_workers"))!.AsArray());
     }
 
+    /// <summary>The daemon's poll, as the endpoint makes it: capacity and the sessions it runs; returns the sessions it took up.</summary>
+    private async Task<List<Guid>> Poll(Guid workerId, int capacity, params Guid[] running)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var result = await scope.ServiceProvider.GetRequiredService<Foreman.Api.Workers.WorkerService>().Poll(workerId, capacity, running, default);
+        return result.Jobs.Select(j => j.SessionId).ToList();
+    }
+
+    [Fact]
+    public async Task An_ai_sees_why_a_session_stays_queued()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        var workerId = await AddWorker(p, "dev-01");
+        await Tool(token, "create_project", new { name = "SourFace" });
+        var ids = new List<Guid>();
+        foreach (var title in new[] { "one", "two", "three" })
+        {
+            ids.Add((await Tool(token, "start_session", new { project = "SourFace", message = "Go.", title }))!["id"]!.GetValue<Guid>());
+            _factory.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        // Before its daemon polled, Foreman does not know its slots.
+        var queued = (await Tool(token, "queue_status"))!["queued"]!.AsArray();
+        Assert.Equal(3, queued.Count);
+        Assert.All(queued, q => Assert.Equal("no_slot_report", q!["reason"]!.GetValue<string>()));
+
+        // Two slots, two taken up: the third waits, first in line.
+        Assert.Equal(ids[..2], await Poll(workerId, 2));
+        var status = (await Tool(token, "queue_status", new { worker = "dev-01" }))!;
+        var worker = Assert.Single(status["workers"]!.AsArray())!;
+        Assert.Equal((2, 2, 0), (worker["slots"]!["capacity"]!.GetValue<int>(), worker["slots"]!["running"]!.GetValue<int>(), worker["slots"]!["free"]!.GetValue<int>()));
+        Assert.Equal(ids[..2], worker["slots"]!["runningSessions"]!.AsArray().Select(i => i!.GetValue<Guid>()));
+        Assert.Equal(1, worker["waiting"]!.GetValue<int>());
+        Assert.Equal(2, worker["events"]!.AsArray().Count(e => e!["text"]!.GetValue<string>().StartsWith("Took")));
+        var third = Assert.Single(status["queued"]!.AsArray())!;
+        Assert.Equal((ids[2], "worker_full", 1, workerId), (third["sessionId"]!.GetValue<Guid>(), third["reason"]!.GetValue<string>(),
+            third["position"]!.GetValue<int>(), third["workerId"]!.GetValue<Guid>()));
+        Assert.Contains("All 2 slot(s) of dev-01 are in use", third["detail"]!.GetValue<string>());
+
+        var detail = (await Tool(token, "get_worker", new { worker = "dev-01" }))!;
+        Assert.Equal((2, 0), (detail["slots"]!["capacity"]!.GetValue<int>(), detail["slots"]!["free"]!.GetValue<int>()));
+
+        // A fourth, then a message to the third: that puts the third at the back.
+        _factory.Clock.Advance(TimeSpan.FromSeconds(1));
+        var fourth = (await Tool(token, "start_session", new { project = "SourFace", message = "Go.", title = "four" }))!["id"]!.GetValue<Guid>();
+        _factory.Clock.Advance(TimeSpan.FromSeconds(1));
+        await Tool(token, "send_message", new { sessionId = ids[2], text = "Still there?" });
+        var line = (await Tool(token, "queue_status"))!["queued"]!.AsArray()
+            .ToDictionary(q => q!["sessionId"]!.GetValue<Guid>(), q => q!["position"]!.GetValue<int>());
+        Assert.Equal((1, 2), (line[fourth], line[ids[2]]));
+
+        // The daemon no longer runs the second session (it restarted): queued again, and taken up with the fourth.
+        Assert.Equal([ids[1], fourth], await Poll(workerId, 3, ids[0]));
+        // Then it asks for more than Foreman allows, with a slot free: the first in line is next.
+        _factory.Services.GetRequiredService<Foreman.Api.Workers.WorkerSlots>().Polled(workerId, 20, 8, [ids[0], fourth]);
+        status = (await Tool(token, "queue_status"))!;
+        Assert.Equal((8, 20), (status["workers"]![0]!["slots"]!["capacity"]!.GetValue<int>(), status["workers"]![0]!["slots"]!["requestedCapacity"]!.GetValue<int>()));
+        Assert.Equal("next_up", Assert.Single(status["queued"]!.AsArray())!["reason"]!.GetValue<string>());
+        var events = status["workers"]![0]!["events"]!.AsArray();
+        Assert.Contains(events, e => e!["sessionId"]?.GetValue<Guid>() == ids[1] && e["text"]!.GetValue<string>().StartsWith("Queued this session again"));
+        Assert.Contains(events, e => e!["sessionId"]?.GetValue<Guid>() == ids[1] && e["text"]!.GetValue<string>().StartsWith("Slot free"));
+
+        // A daemon that stopped polling, then a worker gone quiet.
+        _factory.Clock.Advance(Foreman.Api.Workers.WorkerProcesses.Stale + TimeSpan.FromSeconds(1));
+        Assert.All((await Tool(token, "queue_status"))!["queued"]!.AsArray(), q => Assert.Equal("no_slot_report", q!["reason"]!.GetValue<string>()));
+        Assert.True((await Tool(token, "queue_status"))!["workers"]![0]!["slots"]!["stale"]!.GetValue<bool>());
+        _factory.Clock.Advance(Foreman.Api.Workspace.WorkspaceService.OnlineWindow);
+        Assert.All((await Tool(token, "queue_status"))!["queued"]!.AsArray(), q => Assert.Equal("worker_offline", q!["reason"]!.GetValue<string>()));
+
+        // Someone else sees neither the worker nor the sessions.
+        var bobs = await Connect(await Join("bob@example.com"));
+        var theirs = (await Tool(bobs, "queue_status"))!;
+        Assert.Empty(theirs["workers"]!.AsArray());
+        Assert.Empty(theirs["queued"]!.AsArray());
+        Assert.Contains("worker_not_found", await ToolError(bobs, "queue_status", new { worker = "dev-01" }));
+    }
+
     [Fact]
     public async Task An_ai_reads_and_stops_the_processes_with_links_to_their_apps()
     {

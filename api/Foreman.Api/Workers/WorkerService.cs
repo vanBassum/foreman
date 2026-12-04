@@ -53,7 +53,7 @@ public sealed record PollResultDto(
 /// Pairing daemons with their owner, and the daemon's side of a session: taking
 /// queued sessions up, writing the agent's messages, and finishing a turn.
 /// </summary>
-public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit)
+public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit, WorkerSlots slots)
 {
     public static readonly TimeSpan PairingLifetime = TimeSpan.FromMinutes(10);
     public const int PairingPollSeconds = 3;
@@ -181,26 +181,24 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         var worker = await db.Workers.AsNoTracking().SingleAsync(w => w.Id == workerId, ct);
         var now = Now;
         var runningIds = running.ToList();
+        var allowed = Math.Clamp(capacity, 0, MaxCapacity);
+        slots.Polled(workerId, capacity, allowed, runningIds);
 
-        await db.AgentSessions
-            .Where(s => s.WorkerId == workerId && s.Status == AgentSessionStatus.Running && !runningIds.Contains(s.Id))
-            .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, AgentSessionStatus.Queued), ct);
+        var lost = db.AgentSessions
+            .Where(s => s.WorkerId == workerId && s.Status == AgentSessionStatus.Running && !runningIds.Contains(s.Id));
+        foreach (var id in await lost.Select(s => s.Id).ToListAsync(ct))
+            slots.Note(workerId, "Queued this session again: the worker had it running, but its daemon no longer runs it (restarted, or the end of the turn was not reported).", id);
+        await lost.ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, AgentSessionStatus.Queued), ct);
 
-        var free = Math.Clamp(capacity, 0, MaxCapacity) - running.Count;
+        var free = allowed - running.Count;
         var jobs = new List<WorkerJobDto>();
         if (free <= 0) return new PollResultDto(worker.Id, worker.Name, jobs);
 
-        var queued = await db.AgentSessions
-            .Where(s => s.Status == AgentSessionStatus.Queued
-                && (s.WorkerId == workerId
-                    || (s.WorkerId == null && (s.StartedByUserId == worker.OwnerUserId
-                        || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))
-                && db.Projects.Any(p => p.Id == s.ProjectId
-                    && (p.OwnerUserId == worker.OwnerUserId || p.Members.Any(m => m.UserId == worker.OwnerUserId))))
+        var queued = await QueuedFor(db, workerId, worker.OwnerUserId)
             .Select(s => new { s.Id, s.UpdatedAt })
             .ToListAsync(ct);
 
-        foreach (var candidate in queued.OrderBy(s => s.UpdatedAt).Take(free))
+        foreach (var candidate in queued.OrderBy(s => s.UpdatedAt).ThenBy(s => s.Id).Take(free))
         {
             // Another worker may take it at the same moment: only one wins.
             var taken = await db.AgentSessions
@@ -209,10 +207,26 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                     .SetProperty(s => s.Status, AgentSessionStatus.Running)
                     .SetProperty(s => s.WorkerId, workerId)
                     .SetProperty(s => s.UpdatedAt, now), ct);
-            if (taken == 1) jobs.Add(await Job(candidate.Id, ct));
+            if (taken != 1) continue;
+            slots.Took(workerId, candidate.Id);
+            jobs.Add(await Job(candidate.Id, ct));
         }
         return new PollResultDto(worker.Id, worker.Name, jobs);
     }
+
+    /// <summary>
+    /// The queued sessions a worker may take up, of whoever: those meant for
+    /// it, and those for any worker that its owner started or that are of a
+    /// project it is lent to, in projects its owner is in. It takes them
+    /// oldest change first (<see cref="AgentSession.UpdatedAt"/>, then id).
+    /// </summary>
+    public static IQueryable<AgentSession> QueuedFor(ForemanDbContext db, Guid workerId, Guid ownerUserId) =>
+        db.AgentSessions.Where(s => s.Status == AgentSessionStatus.Queued
+            && (s.WorkerId == workerId
+                || (s.WorkerId == null && (s.StartedByUserId == ownerUserId
+                    || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))
+            && db.Projects.Any(p => p.Id == s.ProjectId
+                && (p.OwnerUserId == ownerUserId || p.Members.Any(m => m.UserId == ownerUserId))));
 
     private async Task<WorkerJobDto> Job(Guid sessionId, CancellationToken ct)
     {

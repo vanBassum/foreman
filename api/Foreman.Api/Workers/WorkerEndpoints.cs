@@ -56,6 +56,8 @@ public static class WorkerEndpoints
             .AddPolicy(WorkerTokenHandler.Policy, p => p.AddAuthenticationSchemes(WorkerTokenHandler.SchemeName).RequireAuthenticatedUser());
         services.AddScoped<WorkerService>();
         services.AddSingleton<WorkerProcesses>();
+        services.AddSingleton<WorkerSlots>();
+        services.AddScoped<QueueDiagnostics>();
         services.AddSingleton<WorkerReleases>();
         return services;
     }

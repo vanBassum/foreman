@@ -64,9 +64,10 @@ The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI do on the user's beh
 
 - projects: `list_projects`, `get_project`, `create_project`, `rename_project`, `delete_project`
 - repositories: `add_repository`, `update_repository`, `remove_repository`
-- workers: `list_workers`, `get_worker`, `rename_worker`, `remove_worker`
+- workers: `list_workers`, `get_worker` (with its slots: capacity, running, free), `rename_worker`, `remove_worker`
 - sessions: `list_sessions`, `get_session`, `start_session` (optionally on one worker), `send_message` (also resumes an idle or failed session), `answer_session`
 - processes: `list_processes` (with a link per port to open the app in the user's browser), `app_link` (a 15-minute link the AI can fetch or browse itself, to test an app), `process_output`, `stop_process`, `restart_process`, `remove_process`
+- `queue_status`: why queued sessions wait, read-only. Per worker its slots as its daemon last reported them, how many sessions wait for it and the scheduler's recent events there; per queued session its place in line and the reason (`next_up`, `behind_others`, `worker_full`, `no_slot_report`, `worker_offline`, `no_worker`)
 - `who_am_i`
 
 Pairing a worker stays with the person at the machine. What an AI does shows in the UI as done by that AI for that user.
@@ -78,6 +79,7 @@ Projects, their git repositories, workers, checkouts and coding-agent sessions l
 - **Projects** are made under **Settings → Projects**. A project has any number of git repositories (the UI and the API apart, for example); a session works in all of them at once, each in its own subfolder.
 - **Workers** are machines running the daemon. They are not made by hand: the daemon pairs with your account (**Settings → Workers**, and the `/pair` page it links to). Each has its own token, revoked by removing the worker.
 - **Sessions** start *queued*. A worker of yours takes one up (or the one you chose), makes its working folder (a git worktree per repository, on branch `foreman/<session>`), runs Claude Code and writes back what it says and does. A message written while the agent works waits for the end of its turn; one written to an idle session queues it again on the same worker.
+- **Slots.** A worker runs at most its daemon's `Foreman:Capacity` sessions at once (2 unless set, 1 to 8), and sends it with every poll. Each poll it takes the queued sessions it may run, the longest unchanged first, into its free slots; a session that ends its turn with new messages, or gets a message while queued, goes to the back of the line. `queue_status` (MCP) shows the slots and why a session waits.
 - The UI polls `GET /api/workspace` every 5 seconds and an open session's messages every 3 seconds.
 
 ## Apps on workers
