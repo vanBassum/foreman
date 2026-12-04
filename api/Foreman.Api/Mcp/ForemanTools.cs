@@ -473,6 +473,12 @@ public sealed class ForemanTools(
         CancellationToken ct = default) =>
         Run(async () => await workspace.SetSessionModel(Acting, sessionId, model, contextLimit, ct, effort));
 
+    [McpServerTool(Name = "delete_session", Destructive = true),
+     Description("Deletes a session with its whole conversation, for everyone in the project. This cannot be undone. " +
+                 "Only whoever started it, or the project's owner, can; not while its agent is running. Its folder and branch stay on the worker.")]
+    public Task<string> DeleteSession(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.DeleteSession(Acting, sessionId, ct));
+
     [McpServerTool(Name = "send_message", Destructive = false),
      Description("Sends the agent in a session a message: more work, a correction, a follow-up on the same work. An idle or failed session is queued again. " +
                  "For unrelated work, or when the session's context is more than about half full (contextTokens of contextWindow), start a new session instead.")]

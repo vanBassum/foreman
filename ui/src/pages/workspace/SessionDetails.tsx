@@ -6,12 +6,14 @@ import {
   FolderGit2,
   GitBranch,
   Plus,
+  Trash2,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
+import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -22,7 +24,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-import { setSessionGoal, WORKSPACE_KEY } from "./api"
+import { ApiError } from "@/lib/api"
+
+import { deleteSession, setSessionGoal, WORKSPACE_KEY } from "./api"
 import { appUrl, mentionedPorts } from "./apps"
 import { ProcessDot } from "./ProcessBits"
 
@@ -119,6 +123,59 @@ function SessionGoal({ session }: { session: Session }) {
   )
 }
 
+/** Deletes the session, after asking; its tabs close once the list no longer has it. */
+function DeleteSession({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const [asking, setAsking] = useState(false)
+  const fail = (e: unknown) => {
+    const code = e instanceof ApiError ? e.code : null
+    toast.error(
+      code === "session_running"
+        ? t("details.deleteRunning")
+        : code === "owner_only"
+          ? t("details.deleteOwnerOnly")
+          : t("common.error")
+    )
+  }
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setAsking(true)}
+        disabled={session.status === "running"}
+        title={
+          session.status === "running" ? t("details.deleteRunning") : undefined
+        }
+        className="flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:text-destructive disabled:pointer-events-none disabled:opacity-50"
+      >
+        <Trash2 className="size-3.5" />
+        {t("details.delete")}
+      </button>
+      {asking && (
+        <ConfirmDialog
+          open
+          title={t("details.delete")}
+          description={t("details.deleteConfirm", { title: session.title })}
+          confirmLabel={t("details.delete")}
+          onCancel={() => setAsking(false)}
+          onConfirm={async () => {
+            await deleteSession(session.id).then(
+              () =>
+                queryClient.invalidateQueries({
+                  queryKey: WORKSPACE_KEY,
+                  exact: true,
+                }),
+              fail
+            )
+            setAsking(false)
+          }}
+        />
+      )}
+    </>
+  )
+}
+
 export function SessionInfo({
   session,
   messages,
@@ -201,6 +258,7 @@ export function SessionInfo({
         <Row label={t("details.goal")}>
           <SessionGoal session={session} />
         </Row>
+        <DeleteSession session={session} />
       </Block>
 
       {session.usage?.calls ? (

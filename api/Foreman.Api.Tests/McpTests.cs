@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Foreman.Api.Data;
 using Foreman.Api.Mcp;
@@ -254,6 +255,35 @@ public class McpTests : IDisposable
 
         var bobs = await Connect(await Join("bob@example.com"));
         Assert.Contains("session_not_found", await ToolError(bobs, "set_session_model", new { sessionId = id, model = "opus" }));
+    }
+
+    [Fact]
+    public async Task An_ai_deletes_a_session_it_no_longer_needs()
+    {
+        var ann = await Connect(await Join("ann@example.com"));
+        var bob = await Connect(await Join("bob@example.com"));
+        await Tool(ann, "create_project", new { name = "SourFace" });
+        await Tool(ann, "share_project", new { project = "SourFace", email = "bob@example.com" });
+        var anns = (await Tool(ann, "start_session", new { project = "SourFace", message = "Try." }))!["id"]!.GetValue<Guid>();
+        var bobs = (await Tool(bob, "start_session", new { project = "SourFace", message = "Mine." }))!["id"]!.GetValue<Guid>();
+        var other = await Connect(await Join("cas@example.com"));
+
+        // Only whoever started it, or the project's owner; someone outside does not even see it.
+        Assert.Contains("owner_only", await ToolError(bob, "delete_session", new { sessionId = anns }));
+        Assert.Contains("session_not_found", await ToolError(other, "delete_session", new { sessionId = anns }));
+
+        // Not while its agent runs.
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ForemanDbContext>();
+            (await db.AgentSessions.SingleAsync(s => s.Id == bobs)).Status = AgentSessionStatus.Running;
+            await db.SaveChangesAsync();
+        }
+        Assert.Contains("session_running", await ToolError(ann, "delete_session", new { sessionId = bobs }));
+
+        await Tool(ann, "delete_session", new { sessionId = anns });
+        Assert.Contains("session_not_found", await ToolError(ann, "get_session", new { sessionId = anns }));
+        Assert.Equal(bobs, Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!["id"]!.GetValue<Guid>());
     }
 
     [Fact]

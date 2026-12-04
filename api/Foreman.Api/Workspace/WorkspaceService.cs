@@ -753,6 +753,21 @@ public sealed partial class WorkspaceService(
     }
 
     /// <summary>
+    /// Deletes a session with its conversation. Whoever started it may, and the
+    /// project's owner; not while its agent runs. Its folder stays on the worker.
+    /// </summary>
+    public async Task DeleteSession(Acting acting, Guid sessionId, CancellationToken ct)
+    {
+        var session = await FindSession(acting, sessionId, ct);
+        if (session.StartedByUserId != acting.UserId
+            && !await db.Projects.AnyAsync(p => p.Id == session.ProjectId && p.OwnerUserId == acting.UserId, ct))
+            throw WorkspaceException.OwnerOnly();
+        if (session.Status == AgentSessionStatus.Running) throw WorkspaceException.Conflict("session_running");
+        db.AgentSessions.Remove(session);
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
     /// Adds a message from the person or their AI. A session that had stopped
     /// (idle or failed) is queued again, for a worker to go on with it.
     /// </summary>

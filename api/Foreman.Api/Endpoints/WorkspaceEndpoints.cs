@@ -115,6 +115,13 @@ public static class WorkspaceEndpoints
             .WithName("Session_SetGoal")
             .Produces<SessionDto>();
 
+        group.MapDelete("/sessions/{id:guid}", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+            {
+                await ws.DeleteSession(Acting.From(http.User), id, ct);
+                return Results.NoContent();
+            })
+            .WithName("Session_Delete");
+
         group.MapPost("/projects/{id:guid}/goals", async (Guid id, GoalInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
                 Results.Ok(await ws.CreateGoal(Acting.From(http.User), id, input.Title, input.Description, input.Status, ct)))
             .WithName("Goal_Create")

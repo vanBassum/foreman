@@ -210,5 +210,10 @@ export const updateGoal = (id: string, input: Partial<GoalInput>) =>
     body: input,
   })
 
+export const deleteSession = (id: string) =>
+  apiFetch<void>(`/api/sessions/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  })
+
 export const deleteGoal = (id: string) =>
   apiFetch<void>(`/api/goals/${encodeURIComponent(id)}`, { method: "DELETE" })

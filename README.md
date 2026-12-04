@@ -66,7 +66,7 @@ The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI do on the user's beh
 - repositories: `add_repository`, `update_repository`, `remove_repository`
 - workers: `list_workers`, `get_worker`, `rename_worker`, `remove_worker`, `get_worker_limit`, `set_worker_limit` (how many sessions run on it at once)
 - goals: `list_goals` (by project, status or text), `get_goal` (with its sessions), `create_goal`, `update_goal`, `delete_goal`, `link_session_to_goal`, `unlink_session_from_goal`
-- sessions: `list_sessions`, `get_session`, `start_session` (optionally on one worker, towards one goal), `send_message` (also resumes an idle or failed session), `answer_session`
+- sessions: `list_sessions`, `get_session`, `start_session` (optionally on one worker, towards one goal), `send_message` (also resumes an idle or failed session), `answer_session`, `delete_session` (by whoever started it or the project's owner, not while it runs)
 - processes: `list_processes` (with a link per port to open the app in the user's browser), `app_link` (a 15-minute link the AI can fetch or browse itself, to test an app), `process_output`, `stop_process`, `restart_process`, `remove_process`
 - `who_am_i`
 
