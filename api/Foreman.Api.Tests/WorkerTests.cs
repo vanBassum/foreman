@@ -402,4 +402,89 @@ public sealed class WorkerTests : IDisposable
         Assert.Equal(HttpStatusCode.Accepted,
             (await Ui(HttpMethod.Post, $"/api/workers/{process.WorkerId}/processes/{process.Id}", bob, new { action = "stop" })).StatusCode);
     }
+
+    /* ------------------------- subscription usage -------------------------- */
+
+    private static object Usage(DateTimeOffset at, double session = 28) => new
+    {
+        windows = new object[]
+        {
+            new { kind = "session", percent = session, resetsAt = at.AddHours(4), severity = "normal", observedAt = at },
+            new { kind = "weekly_scoped", model = "Fable", percent = 18, resetsAt = at.AddDays(3), observedAt = at },
+        },
+        checkedAt = at,
+        extraUsage = false,
+    };
+
+    [Fact]
+    public async Task Usage_goes_to_the_workers_owner_and_nobody_else()
+    {
+        var ann = await SignIn();
+        var bob = await SignIn("bob@example.com");
+        var annsToken = await Pair(ann, "anns-box");
+        await Pair(bob, "bobs-box");
+        var now = _factory.Clock.GetUtcNow();
+
+        // Before a report: the worker, without usage.
+        var none = Assert.Single(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann)));
+        Assert.Null(none.Usage);
+
+        await Read<PollResultDto>(await Daemon("/api/worker/poll", annsToken, new { capacity = 2, usage = Usage(now) }));
+        var mine = Assert.Single(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann)));
+        Assert.Equal("anns-box", mine.WorkerName);
+        Assert.Equal(["session", "weekly_scoped"], mine.Usage!.Windows.Select(w => w.Kind));
+        Assert.Equal((28.0, "normal"), (mine.Usage.Windows[0].Percent, mine.Usage.Windows[0].Severity));
+        Assert.Equal("Fable", mine.Usage.Windows[1].Model);
+        Assert.False(mine.Usage.ExtraUsage);
+
+        // A poll without usage (an older daemon) leaves it as it was.
+        await Poll(annsToken);
+        Assert.NotNull(Assert.Single(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann))).Usage);
+
+        // Lent to a project Bob is in: Bob runs sessions on it, but its usage is Ann's account.
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", ann, new { name = "Game" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/members", ann, new { email = "bob@example.com" }));
+        await Read<ProjectDto>(await Ui(HttpMethod.Put, $"/api/projects/{project.Id}/workers/{mine.WorkerId}", ann));
+        var bobs = await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", bob));
+        Assert.Equal("bobs-box", Assert.Single(bobs).WorkerName);
+        Assert.Null(bobs[0].Usage);
+        var workspace = await (await Ui(HttpMethod.Get, "/api/workspace", bob)).Content.ReadAsStringAsync();
+        Assert.Contains("anns-box", workspace);
+        Assert.DoesNotContain("Fable", workspace);
+        Assert.DoesNotContain("percent", workspace, StringComparison.OrdinalIgnoreCase);
+
+        // Removed: gone with it.
+        Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Delete, $"/api/workers/{mine.WorkerId}", ann)).StatusCode);
+        Assert.Empty(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann)));
+    }
+
+    [Fact]
+    public async Task A_daemons_usage_report_is_kept_within_bounds()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var now = _factory.Clock.GetUtcNow();
+        await Read<PollResultDto>(await Daemon("/api/worker/poll", token, new
+        {
+            capacity = 2,
+            usage = new
+            {
+                windows = new object[]
+                {
+                    new { kind = "session", percent = 140, observedAt = now.AddDays(1), severity = "<b>bad</b>" },
+                    new { kind = "Not A Kind!", percent = 10, observedAt = now },
+                    new { kind = "weekly_all", percent = -5, observedAt = now },
+                },
+                checkedAt = now.AddYears(1),
+                problem = "no such <problem>",
+            },
+        }));
+        var usage = Assert.Single(await Read<List<WorkerUsageDto>>(await Ui(HttpMethod.Get, "/api/workers/usage", ann))).Usage!;
+        Assert.Equal(["session", "weekly_all"], usage.Windows.Select(w => w.Kind));
+        Assert.Equal([100.0, 0.0], usage.Windows.Select(w => w.Percent));
+        Assert.Null(usage.Windows[0].Severity);
+        Assert.Equal(now, usage.Windows[0].ObservedAt);
+        Assert.Equal(now, usage.CheckedAt);
+        Assert.Null(usage.Problem);
+    }
 }

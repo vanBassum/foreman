@@ -135,6 +135,7 @@ public sealed class WorkspaceService(
     TimeProvider clock,
     AuditLog audit,
     WorkerProcesses processes,
+    WorkerUsage usage,
     Forwarding.Forwarding forwarding)
 {
     /// <summary>A worker counts as online this long after its last sign of life.</summary>
@@ -209,6 +210,23 @@ public sealed class WorkspaceService(
             .Select(w => w.OwnerUserId == acting.UserId
                 ? new WorkerDto(w.Id, w.Name, w.Online)
                 : new WorkerDto(w.Id, w.Name, w.Online, Mine: false, Owner: owners.GetValueOrDefault(w.OwnerUserId, "?")))
+            .ToList();
+    }
+
+    /// <summary>
+    /// The Claude subscription usage of the user's own workers, as their daemons
+    /// last reported it. Only their own: a worker lent to a project runs on its
+    /// owner's account, which is no business of the project's people.
+    /// </summary>
+    public async Task<List<WorkerUsageDto>> ListUsage(Acting acting, CancellationToken ct)
+    {
+        var online = Now - OnlineWindow;
+        var workers = await Workers(acting)
+            .Select(w => new { w.Id, w.Name, Online = w.LastSeenAt != null && w.LastSeenAt >= online })
+            .ToListAsync(ct);
+        return workers
+            .OrderBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(w => new WorkerUsageDto(w.Id, w.Name, w.Online, usage.Of(w.Id)))
             .ToList();
     }
 
@@ -589,6 +607,7 @@ public sealed class WorkspaceService(
         // open, and with it the apps and their WebSockets: close it now.
         forwarding.Revoke(worker.Id);
         processes.Forget(worker.Id);
+        usage.Forget(worker.Id);
     }
 
     public static string ValidWorkerName(string? raw)

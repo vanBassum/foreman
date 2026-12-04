@@ -13,7 +13,8 @@ public sealed record PairingTokenInput(string? DeviceCode);
 
 public sealed record PairingAllowInput(string? Name);
 
-public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null);
+/// <param name="Usage">The Claude subscription's usage limits as the daemon knows them; for the worker's owner alone.</param>
+public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null, UsageReportInput? Usage = null);
 
 public sealed record ProcessActionInput(string? Action);
 
@@ -57,6 +58,7 @@ public static class WorkerEndpoints
         services.AddScoped<WorkerService>();
         services.AddSingleton<WorkerProcesses>();
         services.AddSingleton<WorkerReleases>();
+        services.AddSingleton<WorkerUsage>();
         return services;
     }
 
@@ -125,6 +127,12 @@ public static class WorkerEndpoints
             })
             .WithName("WorkerPairing_Deny");
 
+        // The Claude subscription usage of the user's own workers: their own account, so never anyone else's.
+        ui.MapGet("/usage", async (HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.ListUsage(Acting.From(http.User), ct)))
+            .WithName("Worker_Usage")
+            .Produces<List<WorkerUsageDto>>();
+
         ui.MapPut("/{id:guid}", async (Guid id, PairingAllowInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
             {
                 await ws.RenameWorker(Acting.From(http.User), id, input.Name, ct);
@@ -170,9 +178,10 @@ public static class WorkerEndpoints
 
         var daemon = app.MapGroup(DaemonPath).WithTags("Worker").RequireAuthorization(WorkerTokenHandler.Policy).AddEndpointFilter(Refusals);
 
-        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, WorkerProcesses processes, CancellationToken ct) =>
+        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, WorkerProcesses processes, WorkerUsage usage, CancellationToken ct) =>
             {
                 var workerId = WorkerTokenHandler.GetWorkerId(http.User);
+                usage.Reported(workerId, input.Usage);
                 var result = await workers.Poll(workerId, input.Capacity, input.Running ?? [], ct);
                 var reported = input.Processes ?? [];
                 var projectOf = await workers.ProjectsOf(reported.Where(p => p.ProjectId is null && p.SessionId is not null).Select(p => p.SessionId!.Value), ct);

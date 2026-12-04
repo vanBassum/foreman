@@ -1,0 +1,102 @@
+using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
+
+namespace Foreman.Api.Workers;
+
+/// <summary>One usage limit as the daemon sends it (daemon/Foreman.Daemon/Usage.cs).</summary>
+public sealed record UsageWindowInput(
+    string? Kind,
+    string? Model,
+    double Percent,
+    DateTimeOffset? ResetsAt,
+    string? Severity,
+    DateTimeOffset ObservedAt);
+
+/// <summary>The usage limits of the Claude subscription the worker is signed in with, as its daemon knows them.</summary>
+public sealed record UsageReportInput(
+    UsageWindowInput[]? Windows,
+    DateTimeOffset? CheckedAt = null,
+    string? Problem = null,
+    bool? ExtraUsage = null);
+
+/// <summary>
+/// One limit of the subscription: <see cref="Kind"/> "session" (five hours),
+/// "weekly_all", "weekly_scoped" (one <see cref="Model"/>'s week), or another
+/// Claude Code names. <see cref="Percent"/>: used, 0 to 100, as Claude Code said
+/// it at <see cref="ObservedAt"/>.
+/// </summary>
+public sealed record UsageWindowDto(
+    string Kind,
+    string? Model,
+    double Percent,
+    DateTimeOffset? ResetsAt,
+    string? Severity,
+    DateTimeOffset ObservedAt);
+
+/// <summary>
+/// <see cref="CheckedAt"/>: when the daemon last asked Claude Code's /usage;
+/// <see cref="Problem"/>: why that gave no limits, null when it did.
+/// <see cref="ReportedAt"/>: when the daemon last sent this.
+/// </summary>
+public sealed record UsageReportDto(
+    IReadOnlyList<UsageWindowDto> Windows,
+    DateTimeOffset? CheckedAt,
+    string? Problem,
+    bool? ExtraUsage,
+    DateTimeOffset ReportedAt);
+
+/// <summary>A worker of the user's and its usage; <see cref="Usage"/> null when its daemon has reported none (yet).</summary>
+public sealed record WorkerUsageDto(Guid WorkerId, string WorkerName, bool Online, UsageReportDto? Usage);
+
+/// <summary>
+/// The Claude subscription usage of each worker, as its daemon last reported it
+/// in its poll. It is the worker owner's own account, so only the owner sees
+/// it: never the people of a project the worker is lent to, never in the
+/// workspace or over MCP. Kept in memory only, as the processes are: the daemon
+/// keeps its last report and sends it with every poll.
+/// </summary>
+public sealed class WorkerUsage(TimeProvider clock)
+{
+    public const int MaxWindows = 12;
+
+    /// <summary>Whatever a daemon claims, a time in the future is now.</summary>
+    private static readonly TimeSpan Skew = TimeSpan.FromMinutes(5);
+
+    private static readonly Regex Code = new("^[a-z0-9_]{1,40}$", RegexOptions.CultureInvariant);
+
+    private readonly ConcurrentDictionary<Guid, UsageReportDto> _reports = new();
+
+    /// <summary>The daemon's report replaces the last one. A daemon from before usage sends none: nothing changes.</summary>
+    public void Reported(Guid workerId, UsageReportInput? input)
+    {
+        if (input is null) return;
+        var now = clock.GetUtcNow();
+        DateTimeOffset NotAfterNow(DateTimeOffset at) => at > now + Skew ? now : at;
+
+        var windows = (input.Windows ?? [])
+            .Where(w => w is not null && w.Kind is not null && Code.IsMatch(w.Kind) && double.IsFinite(w.Percent))
+            .Take(MaxWindows)
+            .Select(w => new UsageWindowDto(
+                w.Kind!,
+                Cut(w.Model, 60),
+                Math.Round(Math.Clamp(w.Percent, 0, 100), 1),
+                w.ResetsAt,
+                w.Severity is { } s && Code.IsMatch(s) ? s : null,
+                NotAfterNow(w.ObservedAt)))
+            .ToList();
+        _reports[workerId] = new UsageReportDto(
+            windows,
+            input.CheckedAt is { } checkedAt ? NotAfterNow(checkedAt) : null,
+            input.Problem is { } p && Code.IsMatch(p) ? p : null,
+            input.ExtraUsage,
+            now);
+    }
+
+    public UsageReportDto? Of(Guid workerId) => _reports.GetValueOrDefault(workerId);
+
+    /// <summary>The worker is gone: so is what it said.</summary>
+    public void Forget(Guid workerId) => _reports.TryRemove(workerId, out _);
+
+    private static string? Cut(string? value, int max) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Length > max ? value[..max] : value;
+}

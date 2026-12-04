@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/sidebar"
 import type { TranslationKey } from "@/i18n"
 import { useSettingsSections } from "@/pages/settings/SettingsLayout"
+import { UsageIndicator } from "@/pages/usage/UsageIndicator"
 import { ProjectTree } from "@/pages/workspace/ProjectTree"
 import { useAuth } from "@/providers/AuthProvider"
 
@@ -207,6 +208,7 @@ export function MainSidebar() {
       </SidebarContent>
 
       <SidebarFooter>
+        <UsageIndicator />
         <AccountMenu />
       </SidebarFooter>
       {/* Click the edge (or Ctrl+B) to fold the menu to icons. */}
