@@ -26,13 +26,14 @@ import { useMessages } from "./api"
 import { appUrl } from "./apps"
 import type { Process, Session } from "./model"
 import { ProcessDot } from "./ProcessBits"
-import { SessionApps, SessionInfo } from "./SessionDetails"
+import { ALL_PROJECTS, ProjectApps, SessionInfo } from "./SessionDetails"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
-/*  The panel below the sessions. Session and Apps follow the session in     */
-/*  front (of the focused pane). Terminals and files do not: a process runs  */
-/*  whichever session is open, so those have their own choice of worker.     */
+/*  The panel below the sessions. Session follows the session in front (of   */
+/*  the focused pane). Apps and terminals belong to a project: they follow    */
+/*  the project of that session, unless another is picked. Files are of a     */
+/*  worker, with their own choice of worker.                                  */
 /* -------------------------------------------------------------------------- */
 
 type Tool = "session" | "apps" | "terminals" | "files"
@@ -42,7 +43,8 @@ const TOOLS: { id: Tool; label: TranslationKey }[] = [
   { id: "terminals", label: "tools.terminals" },
   { id: "files", label: "tools.files" },
 ]
-const PER_WORKER: Tool[] = ["terminals", "files"]
+const PER_PROJECT: Tool[] = ["apps", "terminals"]
+const PER_WORKER: Tool[] = ["files"]
 export const ALL = "all"
 
 function Terminal({ process: p }: { process: Process }) {
@@ -143,7 +145,7 @@ export function Terminals({ processes }: { processes: Process[] }) {
   if (processes.length === 0)
     return (
       <p className="p-4 text-sm text-muted-foreground">
-        {t("tools.noProcesses")}
+        {t("tools.noProjectProcesses")}
       </p>
     )
 
@@ -238,19 +240,75 @@ export function Files({ workerId }: { workerId: string }) {
   )
 }
 
-/** Session or Apps of the session in front, with its conversation for the activity and the ports it mentioned. */
-export function OfSession({
-  tool,
-  session,
-}: {
-  tool: "session" | "apps"
-  session: Session
-}) {
+/** The details of the session in front, with its conversation for the activity. */
+export function OfSession({ session }: { session: Session }) {
   const messages = useMessages(session.id).data ?? []
-  return tool === "apps" ? (
-    <SessionApps session={session} messages={messages} />
-  ) : (
-    <SessionInfo session={session} messages={messages} />
+  return <SessionInfo session={session} messages={messages} />
+}
+
+/** Following the session in front: its project, whichever that is. */
+const FOLLOW = "follow"
+
+/**
+ * The project whose apps and terminals show: the one picked, or else the
+ * project of the session in front (all projects without one).
+ */
+export function useProjectChoice(front: Session | undefined) {
+  const [picked, setPicked] = useState<string | null>(null)
+  const projectId = picked ?? front?.projectId ?? ALL_PROJECTS
+  return {
+    projectId,
+    following: picked === null,
+    pick: (value: string) => setPicked(value === FOLLOW ? null : value),
+  }
+}
+
+/** Whose apps and terminals: the session's project, another, or all. */
+export function ProjectSelect({
+  choice,
+  className,
+}: {
+  choice: ReturnType<typeof useProjectChoice>
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const { projects } = useWorkspace()
+  return (
+    <Select
+      value={choice.following ? FOLLOW : choice.projectId}
+      onValueChange={choice.pick}
+    >
+      <SelectTrigger
+        size="sm"
+        className={cn("h-6 w-32 text-xs sm:w-44", className)}
+        aria-label={t("tools.project")}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={FOLLOW}>
+          {projects.find((p) => p.id === choice.projectId)?.name ??
+            t("tools.allProjects")}{" "}
+          <span className="text-muted-foreground">
+            ({t("tools.followSession")})
+          </span>
+        </SelectItem>
+        {projects.map((p) => (
+          <SelectItem key={p.id} value={p.id}>
+            {p.name}
+          </SelectItem>
+        ))}
+        <SelectItem value={ALL_PROJECTS}>{t("tools.allProjects")}</SelectItem>
+      </SelectContent>
+    </Select>
+  )
+}
+
+/** Processes of one project, or of all. */
+export function useProjectProcesses(projectId: string) {
+  const { processes } = useWorkspace()
+  return processes.filter(
+    (p) => projectId === ALL_PROJECTS || p.projectId === projectId
   )
 }
 
@@ -287,12 +345,6 @@ export function WorkerSelect({
   )
 }
 
-/** Processes on one worker, or on all ("all"). */
-export function useWorkerProcesses(workerId: string) {
-  const { processes } = useWorkspace()
-  return processes.filter((p) => workerId === ALL || p.workerId === workerId)
-}
-
 export function ToolPanel({
   collapsed,
   onCollapsedChange,
@@ -306,7 +358,8 @@ export function ToolPanel({
   const pane = panes.find((p) => p.id === focusedPaneId)
   const front = sessions.find((s) => s.id === pane?.active)
   const [workerId, setWorkerId] = useState(ALL)
-  const shown = useWorkerProcesses(workerId)
+  const project = useProjectChoice(front)
+  const shown = useProjectProcesses(project.projectId)
 
   return (
     <section
@@ -340,6 +393,9 @@ export function ToolPanel({
           ))}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {!collapsed && PER_PROJECT.includes(tool) && (
+            <ProjectSelect choice={project} />
+          )}
           {!collapsed && PER_WORKER.includes(tool) && (
             <WorkerSelect value={workerId} onValueChange={setWorkerId} />
           )}
@@ -356,14 +412,17 @@ export function ToolPanel({
       </div>
       {!collapsed && (
         <div className="min-h-0 flex-1 bg-background">
-          {(tool === "session" || tool === "apps") &&
+          {tool === "session" &&
             (front ? (
-              <OfSession tool={tool} session={front} />
+              <OfSession session={front} />
             ) : (
               <p className="p-4 text-sm text-muted-foreground">
                 {t("tools.noSession")}
               </p>
             ))}
+          {tool === "apps" && (
+            <ProjectApps projectId={project.projectId} front={front} />
+          )}
           {tool === "terminals" && <Terminals processes={shown} />}
           {tool === "files" && <Files key={workerId} workerId={workerId} />}
         </div>

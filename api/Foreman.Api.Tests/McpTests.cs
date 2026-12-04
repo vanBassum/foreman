@@ -327,6 +327,8 @@ public class McpTests : IDisposable
         Assert.Equal("desk", usage["workerName"]!.GetValue<string>());
         var window = Assert.Single(usage["usage"]!["windows"]!.AsArray())!;
         Assert.Equal(("session", 62.5), (window["kind"]!.GetValue<string>(), window["percent"]!.GetValue<double>()));
+        // Two of the five hours left: evenly spent it would be at 60%, so 2.5 points ahead.
+        Assert.Equal((60.0, 2.5), (window["evenPacePercent"]!.GetValue<double>(), window["aheadPoints"]!.GetValue<double>()));
 
         var bob = await Connect(await Join("bob@example.com"));
         Assert.Empty((await Tool(bob, "get_usage"))!.AsArray());

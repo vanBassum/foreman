@@ -32,6 +32,7 @@ import { ApiError } from "@/lib/api"
 import {
   archiveSession,
   deleteSession,
+  useMessages,
   restoreSession,
   setSessionGoal,
   stopSession,
@@ -386,30 +387,51 @@ export function SessionInfo({
   )
 }
 
-export function SessionApps({
-  session,
-  messages,
+/** Every project, in the apps' and terminals' choice of project. */
+export const ALL_PROJECTS = "all"
+
+/**
+ * The apps of a project (or of all), on whichever worker they run. With the
+ * session in front of that project, also the ports its agent mentioned and
+ * a box for any other port of its worker.
+ */
+export function ProjectApps({
+  projectId,
+  front,
 }: {
-  session: Session
-  messages: Message[]
+  projectId: string
+  front?: Session
 }) {
-  const { t } = useTranslation()
-  const { worker } = useSessionWorker(session)
+  const ofFront =
+    front && (projectId === ALL_PROJECTS || front.projectId === projectId)
+      ? front
+      : undefined
   return (
     <div className="h-full overflow-y-auto">
-      {worker ? (
-        <Apps
-          workerId={worker.id}
-          mine={worker.mine}
-          projectId={session.projectId}
-          messages={messages}
-        />
+      {ofFront ? (
+        <AppsWithSession projectId={projectId} session={ofFront} />
       ) : (
-        <p className="p-4 text-sm text-muted-foreground">
-          {t("details.noWorker")}
-        </p>
+        <Apps projectId={projectId} worker={null} messages={[]} />
       )}
     </div>
+  )
+}
+
+function AppsWithSession({
+  projectId,
+  session,
+}: {
+  projectId: string
+  session: Session
+}) {
+  const messages = useMessages(session.id).data ?? []
+  const { worker } = useSessionWorker(session)
+  return (
+    <Apps
+      projectId={projectId}
+      worker={worker ? { id: worker.id, mine: worker.mine } : null}
+      messages={messages}
+    />
   )
 }
 
@@ -447,26 +469,32 @@ function AppLink({
  * output), the localhost addresses the agent mentioned, and any other port.
  */
 function Apps({
-  workerId,
-  mine,
   projectId,
+  worker,
   messages,
 }: {
-  workerId: string
-  /** On someone else's worker only the project's processes open, not any port. */
-  mine: boolean
   projectId: string
+  /** The worker of the session in front, for the ports it mentioned and any other port; on someone else's only the project's processes open. */
+  worker: { id: string; mine: boolean } | null
   messages: Message[]
 }) {
   const { t } = useTranslation()
-  const { processes, sessions } = useWorkspace()
+  const { processes, sessions, projects } = useWorkspace()
   const [port, setPort] = useState("")
   const [asking, setAsking] = useState(false)
-  const own = processes.filter((p) => p.projectId === projectId)
-  // One in a session's folder runs that session's branch: say whose.
+  const all = projectId === ALL_PROJECTS
+  const own = all
+    ? processes
+    : processes.filter((p) => p.projectId === projectId)
+  const mine = worker?.mine ?? false
+  const workerId = worker?.id ?? ""
+  // One in a session's folder runs that session's branch: say whose; with all projects, also which.
   const label = (p: Process) => {
     const session = p.sessionId && sessions.find((s) => s.id === p.sessionId)
-    return session ? `${p.name} · ${session.title}` : p.name
+    const project = all && projects.find((x) => x.id === p.projectId)
+    return [project && project.name, p.name, session && session.title]
+      .filter(Boolean)
+      .join(" · ")
   }
   const served = new Set(
     own.filter((p) => p.status === "running").flatMap((p) => p.ports)

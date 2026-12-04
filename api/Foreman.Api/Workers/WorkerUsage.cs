@@ -25,13 +25,39 @@ public sealed record UsageReportInput(
 /// Claude Code names. <see cref="Percent"/>: used, 0 to 100, as Claude Code said
 /// it at <see cref="ObservedAt"/>.
 /// </summary>
+/// <param name="EvenPacePercent">
+/// Where <see cref="Percent"/> would be now had the limit been spent evenly over
+/// its window (five hours, a week): the share of the window gone by. Null when not known.
+/// </param>
+/// <param name="AheadPoints">
+/// <see cref="Percent"/> minus <see cref="EvenPacePercent"/>: above 0 it is spent
+/// faster than the window lasts (slow down), below 0 there is room.
+/// </param>
 public sealed record UsageWindowDto(
     string Kind,
     string? Model,
     double Percent,
     DateTimeOffset? ResetsAt,
     string? Severity,
-    DateTimeOffset ObservedAt);
+    DateTimeOffset ObservedAt,
+    double? EvenPacePercent = null,
+    double? AheadPoints = null)
+{
+    private static readonly Dictionary<string, TimeSpan> Lengths = new()
+    {
+        ["session"] = TimeSpan.FromHours(5),
+        ["weekly_all"] = TimeSpan.FromDays(7),
+        ["weekly_scoped"] = TimeSpan.FromDays(7),
+    };
+
+    /// <summary>With the pace as of <paramref name="now"/>; unchanged when the window's length or reset is not known, or it is over.</summary>
+    public UsageWindowDto WithPace(DateTimeOffset now)
+    {
+        if (ResetsAt is not { } resets || !Lengths.TryGetValue(Kind, out var length) || resets <= now) return this;
+        var even = Math.Round(Math.Clamp((1 - (resets - now) / length) * 100, 0, 100), 1);
+        return this with { EvenPacePercent = even, AheadPoints = Math.Round(Percent - even, 1) };
+    }
+}
 
 /// <summary>
 /// <see cref="CheckedAt"/>: when the daemon last asked Claude Code's /usage;
@@ -93,7 +119,13 @@ public sealed class WorkerUsage(TimeProvider clock)
             now);
     }
 
-    public UsageReportDto? Of(Guid workerId) => _reports.GetValueOrDefault(workerId);
+    /// <summary>The last report, with each limit's pace as of now.</summary>
+    public UsageReportDto? Of(Guid workerId)
+    {
+        if (_reports.GetValueOrDefault(workerId) is not { } report) return null;
+        var now = clock.GetUtcNow();
+        return report with { Windows = report.Windows.Select(w => w.WithPace(now)).ToList() };
+    }
 
     /// <summary>The worker is gone: so is what it said.</summary>
     public void Forget(Guid workerId) => _reports.TryRemove(workerId, out _);

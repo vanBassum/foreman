@@ -104,7 +104,9 @@ public sealed class ForemanTools(
         "- Tell the agent where to look (files, functions, what was decided), so it does not explore the whole codebase.\n" +
         "- Choose the model for the task: claude-haiku-5-5 for simple inventories and status questions, claude-sonnet-5-5 for regular implementation, " +
         "UI changes and bug fixes, claude-opus-5-5 (the default) for complex architecture, hard bugs and fundamental design decisions. Medium effort unless the work is hard.\n" +
-        "- Check get_usage before starting work. Above 50% of a limit, be frugal: nothing side by side, the smallest model that suffices. " +
+        "- Check get_usage before starting work. Its aheadPoints says whether a limit is spent faster than its window lasts: " +
+        "ahead (above 0) means slow down, behind means there is room to go on. Above 50% of a limit, or more than 10 points ahead, be frugal: " +
+        "nothing side by side, the smallest model that suffices. " +
         "Above 80%, start no new building work without the user's go-ahead.\n" +
         "- Stop a session (stop_session) that goes the wrong way or does more than asked, rather than letting it run on.";
 
@@ -156,8 +158,10 @@ public sealed class ForemanTools(
     [McpServerTool(Name = "get_usage", ReadOnly = true),
      Description("How much of the user's Claude subscription limits is used, per worker of theirs, as its Claude Code last read it: " +
                  "per limit (kind 'session' is the five-hour window, 'weekly_all' the week of all models, 'weekly_scoped' one model's week) " +
-                 "the percent used, when it resets and when it was read. Workers signed in with the same account show the same limits: never add them up. " +
-                 "Check it before starting work: above 50% be frugal, above 80% start no new building work without the user's go-ahead.")]
+                 "the percent used, when it resets and when it was read, and its pace: evenPacePercent, where it would be had the limit been spent evenly " +
+                 "over the window, and aheadPoints, how far it runs ahead of that (above 0: slow down) or behind (below 0: there is room). " +
+                 "Workers signed in with the same account show the same limits: never add them up. " +
+                 "Check it before starting work: above 50% or well ahead of pace be frugal, above 80% start no new building work without the user's go-ahead.")]
     public Task<List<WorkerUsageDto>> GetUsage(CancellationToken ct = default) =>
         Run(() => workspace.ListUsage(Acting, ct));
 
