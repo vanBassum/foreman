@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Threading.Channels;
 
@@ -22,10 +23,61 @@ public sealed class AppTunnel(DaemonOptions options, ForemanClient client, ILogg
         AutomaticDecompression = DecompressionMethods.None,
         UseProxy = false,
         ConnectTimeout = TimeSpan.FromSeconds(5),
+        ConnectCallback = (context, ct) => ConnectLoopback(context.DnsEndPoint.Port, ct),
     })
     {
         Timeout = Timeout.InfiniteTimeSpan,
     };
+
+    /// <summary>
+    /// A connection to the app on this machine. "localhost" is tried as ::1
+    /// first, and Windows takes two seconds to give up on a loopback address
+    /// nobody listens on: an app on 127.0.0.1 only (Python's http.server, which
+    /// also closes every connection) then answered each request two seconds
+    /// late. So both are tried at once, and the first to answer is used.
+    /// </summary>
+    internal static async ValueTask<Stream> ConnectLoopback(int port, CancellationToken ct)
+    {
+        using var race = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var attempts = new List<Task<Socket>> { Connect(IPAddress.Loopback, port, race.Token), Connect(IPAddress.IPv6Loopback, port, race.Token) };
+        Exception? failure = null;
+        while (attempts.Count > 0)
+        {
+            var done = await Task.WhenAny(attempts);
+            attempts.Remove(done);
+            try
+            {
+                var socket = await done;
+                await race.CancelAsync();
+                // A loser may still connect before it sees the cancel: close it then.
+                foreach (var other in attempts)
+                    _ = other.ContinueWith(t => t.Result.Dispose(), CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception e) when (e is SocketException or OperationCanceledException)
+            {
+                failure ??= e;
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        throw failure!;
+    }
+
+    private static async Task<Socket> Connect(IPAddress address, int port, CancellationToken ct)
+    {
+        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(new IPEndPoint(address, port), ct);
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
 
     /// <summary>Keeps the tunnel open until stopped, connecting again when it drops.</summary>
     public async Task Run(CancellationToken ct)
@@ -125,8 +177,14 @@ public sealed class AppTunnel(DaemonOptions options, ForemanClient client, ILogg
             if (!request.Headers.TryAddWithoutValidation(header[0], header[1]))
                 request.Content?.Headers.TryAddWithoutValidation(header[0], header[1]);
         }
-        // As if the browser were on this machine: dev servers check the host (Vite's allowedHosts).
+        // As if the browser were on this machine: dev servers check the host
+        // (Vite's allowedHosts), and some refuse a write from another origin.
         request.Headers.Host = $"localhost:{head.Port}";
+        if (request.Headers.Contains("Origin"))
+        {
+            request.Headers.Remove("Origin");
+            request.Headers.TryAddWithoutValidation("Origin", $"http://localhost:{head.Port}");
+        }
 
         HttpResponseMessage response;
         try
@@ -168,7 +226,8 @@ public sealed class AppTunnel(DaemonOptions options, ForemanClient client, ILogg
                 socket.Options.SetRequestHeader("Cookie", header[1]);
         try
         {
-            await socket.ConnectAsync(new Uri(Target(head, "ws")), ct);
+            // Through the same handler: it connects to whichever loopback address answers.
+            await socket.ConnectAsync(new Uri(Target(head, "ws")), _local, ct);
         }
         catch (Exception e) when (e is WebSocketException or HttpRequestException)
         {

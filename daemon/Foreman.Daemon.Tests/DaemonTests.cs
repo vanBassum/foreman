@@ -168,3 +168,40 @@ public sealed class SessionFoldersTests : IDisposable
     public void A_project_name_becomes_a_folder_name(string name, string slug) =>
         Assert.Equal(slug, SessionFolders.Slug(name));
 }
+
+public sealed class AppTunnelTests
+{
+    /// <summary>An app on one loopback address only, as Python's http.server (IPv4) or Vite on Windows (IPv6).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_app_on_one_loopback_address_answers_at_once(bool ipv6)
+    {
+        var listener = new System.Net.Sockets.TcpListener(ipv6 ? System.Net.IPAddress.IPv6Loopback : System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            var accept = listener.AcceptSocketAsync();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            await using var stream = await AppTunnel.ConnectLoopback(port, CancellationToken.None);
+            // Windows gives up on the other address only after two seconds.
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"took {watch.Elapsed}");
+            using var accepted = await accept;
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task Nothing_listening_is_an_error()
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        await Assert.ThrowsAsync<System.Net.Sockets.SocketException>(async () => await AppTunnel.ConnectLoopback(port, CancellationToken.None));
+    }
+}
