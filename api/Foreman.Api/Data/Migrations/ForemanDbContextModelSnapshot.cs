@@ -36,6 +36,12 @@ namespace Foreman.Api.Data.Migrations
                     b.Property<Guid?>("CheckoutId")
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("ContextTokens")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ContextWindow")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 

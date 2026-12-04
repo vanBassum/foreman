@@ -165,13 +165,24 @@ public sealed class WorkerTests : IDisposable
         Assert.Equal("/work/foreman/s1", next.Checkout?.Path);
         Assert.Equal("And a test.", Assert.Single(next.Messages).Text);
 
-        await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new { handledThrough = next.Messages[^1].Id, failed = false });
+        Assert.Equal("Add a health check.", next.Title);
+
+        // The agent says how full its context is, and renames the session when the work moved on.
+        await Read<AgentMessageResultDto>(await Daemon($"/api/worker/sessions/{session.Id}/messages", token, new { text = "Testing.", steps = Array.Empty<string>(), contextTokens = 41000 }));
+        Assert.Equal(HttpStatusCode.NoContent, (await Daemon($"/api/worker/sessions/{session.Id}/title", token, new { title = "Health check with tests" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Daemon($"/api/worker/sessions/{session.Id}/title", token, new { title = " " })).StatusCode);
+
+        await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new { handledThrough = next.Messages[^1].Id, failed = false, contextTokens = 52000, contextWindow = 200000 });
         var workspace = await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann));
         Assert.Equal(AgentSessionStatus.Idle, workspace.Sessions.Single().Status);
+        Assert.Equal(("Health check with tests", 52000, 200000),
+            (workspace.Sessions.Single().Title, workspace.Sessions.Single().ContextTokens, workspace.Sessions.Single().ContextWindow));
+        // Not running any more: no renaming.
+        Assert.Equal(HttpStatusCode.Conflict, (await Daemon($"/api/worker/sessions/{session.Id}/title", token, new { title = "Late" })).StatusCode);
         Assert.Equal("foreman/s1", workspace.Checkouts.Single().Branch);
 
         var messages = await Read<List<MessageDto>>(await Ui(HttpMethod.Get, $"/api/sessions/{session.Id}/messages", ann));
-        var agent = messages.Single(m => m.Author.Kind == ActorKind.Agent);
+        var agent = messages.First(m => m.Author.Kind == ActorKind.Agent);
         Assert.Equal(["Edit api/Program.cs"], agent.Steps);
         Assert.Equal(WorkerService.AgentName, agent.Author.Name);
     }

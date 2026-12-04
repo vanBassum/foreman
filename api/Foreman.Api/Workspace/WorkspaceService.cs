@@ -54,6 +54,8 @@ public sealed record ActorDto(
 /// <summary>What a session waits for: an action to allow, or a question to answer.</summary>
 public sealed record WaitDto(WaitKind Kind, string Text);
 
+/// <param name="ContextTokens">How much of its context the agent's conversation fills; null until a worker reports it.</param>
+/// <param name="ContextWindow">How many tokens the agent's model holds.</param>
 public sealed record SessionDto(
     Guid Id,
     Guid ProjectId,
@@ -64,7 +66,9 @@ public sealed record SessionDto(
     WaitDto? Waiting,
     ActorDto StartedBy,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    int? ContextTokens = null,
+    int? ContextWindow = null);
 
 public sealed record MessageDto(long Id, ActorDto Author, string Text, IReadOnlyList<string> Steps, DateTime CreatedAt);
 
@@ -700,7 +704,7 @@ public sealed class WorkspaceService(
         return text;
     }
 
-    private static string? ValidTitle(string? raw)
+    public static string? ValidTitle(string? raw)
     {
         var title = raw?.Trim();
         if (string.IsNullOrEmpty(title)) return null;
@@ -745,7 +749,9 @@ public sealed class WorkspaceService(
         s.Status == AgentSessionStatus.Waiting && s.WaitKind is { } kind ? new WaitDto(kind, s.WaitText ?? "") : null,
         Person(s.StartedByUserId, s.StartedByClient, names),
         s.CreatedAt,
-        s.UpdatedAt);
+        s.UpdatedAt,
+        s.ContextTokens,
+        s.ContextWindow);
 
     private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names) => new(
         m.Id,

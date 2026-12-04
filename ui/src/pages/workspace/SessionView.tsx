@@ -29,6 +29,7 @@ import { appUrl, localApp } from "./apps"
 import type { Message, Session } from "./model"
 import {
   ActorIcon,
+  ContextMeter,
   StatusBadge,
   useActorName,
   useClockTime,
@@ -325,6 +326,7 @@ export function SessionView({ session }: { session: Session }) {
               </span>
             </Chip>
           )}
+          <ContextMeter session={session} />
           <StatusBadge status={session.status} />
         </div>
 

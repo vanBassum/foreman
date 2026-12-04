@@ -25,8 +25,9 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 return;
             }
 
-            var (failed, error, sessionId) = await RunClaude(job, folder, branch, ct);
-            await client.Finish(job.SessionId, handled, sessionId ?? agentSessionId, failed, error, ct);
+            var (failed, error, transcript) = await RunClaude(job, folder, branch, ct);
+            await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed, error, ct,
+                transcript.ContextTokens, transcript.ContextWindow);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -44,7 +45,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         }
     }
 
-    private async Task<(bool Failed, string? Error, string? SessionId)> RunClaude(Job job, string folder, string branch, CancellationToken ct)
+    private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch, CancellationToken ct)
     {
         var arguments = new List<string>
         {
@@ -73,10 +74,10 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         var transcript = new AgentTranscript(folder);
         while (await process.StandardOutput.ReadLineAsync(CancellationToken.None) is { } line)
             foreach (var message in transcript.Read(line))
-                await Post(job.SessionId, message, ct);
+                await Post(job.SessionId, message, transcript.ContextTokens, ct);
         await process.WaitForExitAsync(CancellationToken.None);
         ct.ThrowIfCancellationRequested();
-        if (transcript.Flush() is { } last) await Post(job.SessionId, last, ct);
+        if (transcript.Flush() is { } last) await Post(job.SessionId, last, transcript.ContextTokens, ct);
 
         var failed = process.ExitCode != 0 || transcript.Failed == true;
         string? error = null;
@@ -87,11 +88,11 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 : stderr.Length > 0 ? stderr[^Math.Min(stderr.Length, ErrorTailLength)..]
                 : $"Claude Code stopped with exit code {process.ExitCode}.";
         }
-        return (failed, error, transcript.SessionId);
+        return (failed, error, transcript);
     }
 
-    private Task Post(Guid sessionId, AgentMessage message, CancellationToken ct) =>
-        client.AddMessage(sessionId, message.Text, message.Steps, ct);
+    private Task Post(Guid sessionId, AgentMessage message, int? contextTokens, CancellationToken ct) =>
+        client.AddMessage(sessionId, message.Text, message.Steps, ct, contextTokens);
 
     /// <summary>The new messages. One from the owner goes as it is; otherwise each says who wrote it.</summary>
     internal static string Prompt(Job job)
@@ -118,6 +119,9 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         context.Append(" Start dev servers, APIs and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
             .Append("they keep running after your turn, and the person gets a link in Foreman to every localhost address a process prints, to open and test it. ")
             .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman.");
+        if (job.Title is { Length: > 0 } title)
+            context.Append($" The session's title is \"{title}\". When the work has clearly moved on from what it says (a quick question that grew into a feature, say), ")
+                .Append("give the session a short new title with set_session_title.");
         return context.ToString();
     }
 }

@@ -33,7 +33,8 @@ public sealed record Job(
     IReadOnlyList<Repository> Repositories,
     Checkout? Checkout,
     string? AgentSessionId,
-    IReadOnlyList<JobMessage> Messages);
+    IReadOnlyList<JobMessage> Messages,
+    string? Title = null);
 
 /// <summary>What the person asked for in the UI: "stop", "restart" or "remove" a process.</summary>
 public sealed record ProcessCommand(Guid ProcessId, string Action);
@@ -82,12 +83,17 @@ public sealed class ForemanClient(HttpClient http)
     public Task<Checkout> ReportCheckout(Guid sessionId, string path, string branch, CancellationToken ct) =>
         Send<Checkout>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/checkout", new { path, branch }, ct);
 
-    public Task AddMessage(Guid sessionId, string text, IReadOnlyList<string> steps, CancellationToken ct) =>
-        Send<JsonElement>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/messages", new { text, steps }, ct);
+    public Task AddMessage(Guid sessionId, string text, IReadOnlyList<string> steps, CancellationToken ct, int? contextTokens = null) =>
+        Send<JsonElement>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/messages", new { text, steps, contextTokens }, ct);
 
-    public Task Finish(Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct) =>
+    public Task Finish(Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct,
+        int? contextTokens = null, int? contextWindow = null) =>
         Send<JsonElement?>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/finish",
-            new { handledThrough, agentSessionId, failed, error }, ct);
+            new { handledThrough, agentSessionId, failed, error, contextTokens, contextWindow }, ct);
+
+    /// <summary>The agent names its session anew.</summary>
+    public Task SetTitle(Guid sessionId, string title, CancellationToken ct) =>
+        Send<JsonElement?>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/title", new { title }, ct);
 
     /// <summary>The worker version Foreman serves (open: no token needed).</summary>
     public async Task<WorkerRelease> GetRelease(CancellationToken ct) =>

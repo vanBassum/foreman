@@ -200,6 +200,12 @@ public sealed class AgentSession
     /// <summary>The coding agent's own id of the conversation (Claude Code's session id), to go on with it.</summary>
     public string? AgentSessionId { get; set; }
 
+    /// <summary>How much of its context the agent's conversation fills, in tokens, as the worker last reported it.</summary>
+    public int? ContextTokens { get; set; }
+
+    /// <summary>How many tokens the agent's model holds in its context.</summary>
+    public int? ContextWindow { get; set; }
+
     /// <summary>The last message the agent has had; later ones from people are still to do.</summary>
     public long HandledThroughMessageId { get; set; }
 

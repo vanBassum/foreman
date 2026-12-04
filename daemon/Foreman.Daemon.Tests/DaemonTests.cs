@@ -15,6 +15,23 @@ public sealed class AgentTranscriptTests
         Json($"{{'type':'assistant','message':{{'content':[{{'type':'text','text':'{text}'}}]}}}}");
 
     [Fact]
+    public void It_knows_how_full_the_context_is_and_how_much_it_holds()
+    {
+        var transcript = new AgentTranscript(Folder);
+        transcript.Read(Json("{'type':'assistant','message':{'usage':{'input_tokens':9,'cache_creation_input_tokens':1000,'cache_read_input_tokens':40000,'output_tokens':200},'content':[]}}"));
+        Assert.Equal(41209, transcript.ContextTokens);
+        // A subagent's reply is about its own context.
+        transcript.Read(Json("{'type':'assistant','parent_tool_use_id':'t1','message':{'usage':{'input_tokens':5,'output_tokens':5},'content':[]}}"));
+        Assert.Equal(41209, transcript.ContextTokens);
+        Assert.Null(transcript.ContextWindow);
+
+        transcript.Read(Json("{'type':'result','subtype':'success','result':'ok','modelUsage':{" +
+            "'claude-haiku':{'inputTokens':10,'cacheReadInputTokens':0,'contextWindow':200000}," +
+            "'claude-opus':{'inputTokens':900,'cacheReadInputTokens':40000,'contextWindow':1000000}}}"));
+        Assert.Equal(1000000, transcript.ContextWindow);
+    }
+
+    [Fact]
     public void Text_goes_out_at_once_with_the_tools_used_before_it()
     {
         var transcript = new AgentTranscript(Folder);

@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 
-import type { Actor, SessionStatus } from "./model"
+import type { Actor, Session, SessionStatus } from "./model"
 
 /* -------------------------------------------------------------------------- */
 /*  Small parts every session view uses: its status and who started it.      */
@@ -115,6 +115,64 @@ const STATUS_BADGE: Record<SessionStatus, string> = {
 }
 
 /** The status as a pill: a dot and its name. */
+/** Above this share of its context a session is better continued in a new one. */
+export const CONTEXT_WARN = 0.5
+const CONTEXT_FULL = 0.8
+
+const tokens = (n: number) =>
+  n >= 1_000_000
+    ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
+    : `${Math.round(n / 1000)}k`
+
+/**
+ * How full the agent's context is: a small bar and "52k / 200k". Amber past
+ * half, when a new session would serve better; red when it is nearly full.
+ */
+export function ContextMeter({
+  session,
+  className,
+}: {
+  session: Pick<Session, "contextTokens" | "contextWindow">
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const { contextTokens: used, contextWindow: window } = session
+  if (!used) return null
+  const share = window ? Math.min(used / window, 1) : null
+  const label = window ? `${tokens(used)} / ${tokens(window)}` : tokens(used)
+  return (
+    <span
+      title={t(
+        share !== null && share >= CONTEXT_WARN
+          ? "session.contextFull"
+          : "session.context",
+        { used: used.toLocaleString(), window: window?.toLocaleString() ?? "?" }
+      )}
+      className={cn(
+        "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 font-mono text-xs text-muted-foreground",
+        className
+      )}
+    >
+      {share !== null && (
+        <span className="h-1.5 w-10 overflow-hidden rounded-full bg-muted">
+          <span
+            className={cn(
+              "block h-full rounded-full",
+              share >= CONTEXT_FULL
+                ? "bg-destructive"
+                : share >= CONTEXT_WARN
+                  ? "bg-amber-500"
+                  : "bg-primary"
+            )}
+            style={{ width: `${Math.max(share * 100, 3)}%` }}
+          />
+        </span>
+      )}
+      {label}
+    </span>
+  )
+}
+
 export function StatusBadge({ status }: { status: SessionStatus }) {
   const { t } = useTranslation()
   return (

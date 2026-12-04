@@ -28,6 +28,12 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
     public bool? Failed { get; private set; }
     public string? ResultText { get; private set; }
 
+    /// <summary>How much of the model's context the conversation fills: what its last reply was given, plus what it wrote.</summary>
+    public int? ContextTokens { get; private set; }
+
+    /// <summary>How many tokens the model holds, as the result reports it.</summary>
+    public int? ContextWindow { get; private set; }
+
     /// <summary>Takes one line of output; returns the messages to post now.</summary>
     public IReadOnlyList<AgentMessage> Read(string line)
     {
@@ -58,6 +64,11 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
         {
             case "assistant" when root.TryGetProperty("message", out var message)
                 && message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array:
+                // A subagent's replies say how full its own context is, not this one's.
+                if (Str(root, "parent_tool_use_id") is null && message.TryGetProperty("usage", out var usage)
+                    && usage.ValueKind == JsonValueKind.Object)
+                    ContextTokens = Int(usage, "input_tokens") + Int(usage, "cache_creation_input_tokens")
+                        + Int(usage, "cache_read_input_tokens") + Int(usage, "output_tokens");
                 foreach (var block in content.EnumerateArray())
                 {
                     switch (Str(block, "type"))
@@ -79,6 +90,14 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
                 Failed = root.TryGetProperty("is_error", out var isError) && isError.ValueKind == JsonValueKind.True
                     || Str(root, "subtype") is { } subtype && subtype != "success";
                 ResultText = Str(root, "result");
+                // Per model; the main one is the one that read the most.
+                if (root.TryGetProperty("modelUsage", out var models) && models.ValueKind == JsonValueKind.Object)
+                    ContextWindow = models.EnumerateObject()
+                        .Select(m => m.Value)
+                        .Where(m => m.ValueKind == JsonValueKind.Object && Int(m, "contextWindow") > 0)
+                        .OrderByDescending(m => (long)Int(m, "inputTokens") + Int(m, "cacheReadInputTokens") + Int(m, "cacheCreationInputTokens"))
+                        .Select(m => (int?)Int(m, "contextWindow"))
+                        .FirstOrDefault() ?? ContextWindow;
                 break;
         }
     }
@@ -118,6 +137,7 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
             Tools + "stop_process" => $"Stopped {Arg("name")}",
             Tools + "process_output" => $"Read the output of {Arg("name")}",
             Tools + "list_processes" => null,
+            Tools + "set_session_title" => $"Renamed the session to {Arg("title")}",
             _ when name.StartsWith("mcp__", StringComparison.Ordinal) && name.Split("__", 3) is [_, var server, var tool] =>
                 $"Used {tool} ({server})",
             _ => $"Used {name}",
@@ -146,6 +166,9 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
         var line = (command ?? "").Split('\n', 2)[0].Trim();
         return line.Length > 120 ? line[..119] + "…" : line;
     }
+
+    private static int Int(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var n) ? n : 0;
 
     private static string? Str(JsonElement element, string property) =>
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

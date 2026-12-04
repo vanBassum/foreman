@@ -92,6 +92,10 @@ export interface Session {
   startedBy: Actor
   createdAt: string
   updatedAt: string
+  /** How much of its context the agent's conversation fills; null until a worker reports it. */
+  contextTokens: number | null
+  /** How many tokens the agent's model holds. */
+  contextWindow: number | null
 }
 
 export interface Workspace {

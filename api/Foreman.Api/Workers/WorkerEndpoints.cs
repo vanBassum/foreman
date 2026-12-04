@@ -19,11 +19,20 @@ public sealed record ProcessActionInput(string? Action);
 
 public sealed record CheckoutInput(string? Path, string? Branch);
 
-public sealed record AgentMessageInput(string? Text, string[]? Steps);
+/// <param name="ContextTokens">How much of its context the agent's conversation fills now.</param>
+public sealed record AgentMessageInput(string? Text, string[]? Steps, int? ContextTokens = null);
+
+public sealed record TitleInput(string? Title);
 
 public sealed record AgentMessageResultDto(long Id);
 
-public sealed record FinishInput(long HandledThrough, string? AgentSessionId, bool Failed, string? Error);
+public sealed record FinishInput(
+    long HandledThrough,
+    string? AgentSessionId,
+    bool Failed,
+    string? Error,
+    int? ContextTokens = null,
+    int? ContextWindow = null);
 
 /// <summary>An RFC 8628 style error for the daemon's pairing poll.</summary>
 public sealed record PairingErrorDto([property: JsonPropertyName("error")] string Error);
@@ -176,16 +185,25 @@ public static class WorkerEndpoints
             .Produces<CheckoutDto>();
 
         daemon.MapPost("/sessions/{id:guid}/messages", async (Guid id, AgentMessageInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
-                Results.Ok(new AgentMessageResultDto(await workers.AddAgentMessage(WorkerTokenHandler.GetWorkerId(http.User), id, input.Text, input.Steps, ct))))
+                Results.Ok(new AgentMessageResultDto(await workers.AddAgentMessage(WorkerTokenHandler.GetWorkerId(http.User), id, input.Text, input.Steps, ct, input.ContextTokens))))
             .WithName("Worker_AddMessage")
             .Produces<AgentMessageResultDto>();
 
         daemon.MapPost("/sessions/{id:guid}/finish", async (Guid id, FinishInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
             {
                 await workers.Finish(WorkerTokenHandler.GetWorkerId(http.User), id, input.HandledThrough, input.AgentSessionId, input.Failed, input.Error, ct);
+                await workers.ReportContext(WorkerTokenHandler.GetWorkerId(http.User), id, input.ContextTokens, input.ContextWindow, ct);
                 return Results.NoContent();
             })
             .WithName("Worker_Finish");
+
+        // The agent names its session anew when the work has moved on.
+        daemon.MapPost("/sessions/{id:guid}/title", async (Guid id, TitleInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+            {
+                await workers.SetTitle(WorkerTokenHandler.GetWorkerId(http.User), id, input.Title, ct);
+                return Results.NoContent();
+            })
+            .WithName("Worker_SetTitle");
 
         return app;
     }

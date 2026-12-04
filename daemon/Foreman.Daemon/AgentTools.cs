@@ -22,7 +22,7 @@ public sealed record AgentTurn(Guid SessionId, string Folder);
 /// token of its own, in an MCP configuration file Claude Code is started with;
 /// the token reaches only that session's processes.
 /// </summary>
-public sealed class AgentToolServer(DevProcesses processes, DaemonOptions options, ILogger<AgentToolServer> logger) : IHostedService
+public sealed class AgentToolServer(DevProcesses processes, DaemonOptions options, ForemanClient client, ILogger<AgentToolServer> logger) : IHostedService
 {
     public const string ServerName = "foreman";
 
@@ -38,6 +38,7 @@ public sealed class AgentToolServer(DevProcesses processes, DaemonOptions option
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0));
         builder.Services.AddSingleton(processes);
+        builder.Services.AddSingleton(client);
         builder.Services.AddSingleton(this);
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddMcpServer(o =>
@@ -128,7 +129,7 @@ public sealed record ProcessInfo(
     IReadOnlyList<string>? Output = null);
 
 [McpServerToolType]
-public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes)
+public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes, ForemanClient client)
 {
     public const string Instructions =
         "Long-running processes of this session: dev servers, APIs, watchers. " +
@@ -139,6 +140,19 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
     private const int StartWait = 15;
 
     private AgentTurn Turn => (AgentTurn)http.HttpContext!.Items[typeof(AgentTurn)]!;
+
+    [McpServerTool(Name = "set_session_title"),
+     Description("Gives this session a new title in Foreman: a few words for what the work is now about. " +
+                 "Use it when the work has clearly moved on from the current title, not for every turn.")]
+    public async Task<string> SetSessionTitle(
+        [Description("The new title: short, at most a line.")] string title,
+        CancellationToken ct = default)
+    {
+        var line = title.Split('\n', 2)[0].Trim();
+        if (line.Length == 0) throw new McpException("The title is empty.");
+        await client.SetTitle(Turn.SessionId, line.Length > 100 ? line[..100] : line, ct);
+        return $"The session is now called \"{line}\".";
+    }
 
     [McpServerTool(Name = "start_process"),
      Description("Starts a long-running process (a dev server, an API, a watcher) in your working folder, through the shell. " +

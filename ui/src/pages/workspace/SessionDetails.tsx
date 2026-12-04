@@ -16,7 +16,12 @@ import { appUrl, mentionedPorts } from "./apps"
 import { ProcessDot } from "./ProcessBits"
 
 import type { Message, Session } from "./model"
-import { StartedBy, useClockTime, useTimeAgo } from "./SessionBits"
+import {
+  ContextMeter,
+  StartedBy,
+  useClockTime,
+  useTimeAgo,
+} from "./SessionBits"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /** How many of the agent's last steps the activity list shows. */
@@ -112,6 +117,11 @@ export function SessionInfo({
             </span>
           )}
         </Row>
+        {session.contextTokens ? (
+          <Row label={t("details.context")}>
+            <ContextMeter session={session} className="px-0" />
+          </Row>
+        ) : null}
         <Row label={t("details.branch")}>
           {checkout ? (
             <span className="inline-flex items-center gap-1 font-mono">

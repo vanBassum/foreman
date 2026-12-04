@@ -38,7 +38,8 @@ public sealed record WorkerJobDto(
     IReadOnlyList<RepositoryDto> Repositories,
     CheckoutDto? Checkout,
     string? AgentSessionId,
-    IReadOnlyList<JobMessageDto> Messages);
+    IReadOnlyList<JobMessageDto> Messages,
+    string? Title = null);
 
 /// <summary><see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.</summary>
 public sealed record PollResultDto(
@@ -239,7 +240,8 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             project.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList(),
             checkout,
             session.AgentSessionId,
-            messages.Select(m => new JobMessageDto(m.Id, From(m), m.Text)).ToList());
+            messages.Select(m => new JobMessageDto(m.Id, From(m), m.Text)).ToList(),
+            session.Title);
     }
 
     /// <summary>The daemon made the session's working folder.</summary>
@@ -262,9 +264,11 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     }
 
     /// <summary>What the agent said, with what it did on the way.</summary>
-    public async Task<long> AddAgentMessage(Guid workerId, Guid sessionId, string? text, IReadOnlyList<string>? steps, CancellationToken ct)
+    public async Task<long> AddAgentMessage(Guid workerId, Guid sessionId, string? text, IReadOnlyList<string>? steps, CancellationToken ct,
+        int? contextTokens = null)
     {
         var session = await RunningHere(workerId, sessionId, ct);
+        if (contextTokens is > 0) session.ContextTokens = contextTokens;
         var message = new SessionMessage
         {
             SessionId = session.Id,
@@ -306,6 +310,26 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             m.SessionId == sessionId && m.Id > session.HandledThroughMessageId && m.AuthorKind != ActorKind.Agent, ct);
         session.Status = failed ? AgentSessionStatus.Failed : more ? AgentSessionStatus.Queued : AgentSessionStatus.Idle;
         session.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>How full the agent's context is, as the turn ended. Left as it was when the worker does not say.</summary>
+    public async Task ReportContext(Guid workerId, Guid sessionId, int? tokens, int? window, CancellationToken ct)
+    {
+        if (tokens is not > 0 && window is not > 0) return;
+        var session = await db.AgentSessions.SingleOrDefaultAsync(s => s.Id == sessionId && s.WorkerId == workerId, ct);
+        if (session is null) return;
+        if (tokens is > 0) session.ContextTokens = tokens;
+        if (window is > 0) session.ContextWindow = window;
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>The agent names the session anew, when the work has moved on from what its title says.</summary>
+    public async Task SetTitle(Guid workerId, Guid sessionId, string? title, CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        session.Title = WorkspaceService.ValidTitle(title) ?? throw WorkspaceException.Invalid("title_required");
+        session.UpdatedAt = Now;
         await db.SaveChangesAsync(ct);
     }
 

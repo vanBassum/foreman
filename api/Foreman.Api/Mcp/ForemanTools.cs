@@ -61,6 +61,9 @@ public sealed class ForemanTools(
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
         "A session in status 'waiting' needs an answer: answer_session. " +
+        "Keep sessions focused: a session's agent carries its whole conversation along, and contextTokens of contextWindow says how full it is. " +
+        "Start a new session (start_session, with a short summary of what it needs to know) for a new piece of work, " +
+        "and when a session's context is more than about half full; send_message only for follow-ups on the same work. " +
         "Agents run dev servers as processes: list_processes gives them with links for the user's browser, process_output their output, " +
         "and app_link a link you can fetch or browse yourself to test an app. " +
         "The tools act with the rights of the person who connected you, and everything you do shows as done by you on their behalf.";
@@ -293,7 +296,8 @@ public sealed class ForemanTools(
             await workspace.GetMessages(Acting, sessionId, afterMessageId, ct)));
 
     [McpServerTool(Name = "start_session", Destructive = false),
-     Description("Starts a coding-agent session in a project with a first instruction. It is queued until a worker takes it up.")]
+     Description("Starts a coding-agent session in a project with a first instruction. It is queued until a worker takes it up. " +
+                 "Start one for each new piece of work, rather than piling work onto a long session: give it what it needs to know, as it knows nothing of other sessions.")]
     public Task<SessionDto> StartSession(
         [Description("Project id or name.")] string project,
         [Description("What the agent should do.")] string message,
@@ -309,7 +313,8 @@ public sealed class ForemanTools(
         });
 
     [McpServerTool(Name = "send_message", Destructive = false),
-     Description("Sends the agent in a session a message: more work, a correction, a follow-up. An idle or failed session is queued again.")]
+     Description("Sends the agent in a session a message: more work, a correction, a follow-up on the same work. An idle or failed session is queued again. " +
+                 "For unrelated work, or when the session's context is more than about half full (contextTokens of contextWindow), start a new session instead.")]
     public Task<MessageDto> SendMessage(Guid sessionId, string text, CancellationToken ct = default) =>
         Run(() => workspace.Send(Acting, sessionId, text, ct));
 

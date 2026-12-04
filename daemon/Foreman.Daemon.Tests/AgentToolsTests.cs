@@ -17,7 +17,7 @@ public sealed class AgentToolsTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _server = new AgentToolServer(_processes, new DaemonOptions { WorkDirectory = _work }, NullLogger<AgentToolServer>.Instance);
+        _server = new AgentToolServer(_processes, new DaemonOptions { WorkDirectory = _work }, new ForemanClient(new HttpClient()), NullLogger<AgentToolServer>.Instance);
         await _server.StartAsync(CancellationToken.None);
     }
 
