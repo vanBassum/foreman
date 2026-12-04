@@ -33,6 +33,9 @@ namespace Foreman.Api.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<DateTime?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("CheckoutId")
                         .HasColumnType("uuid");
 

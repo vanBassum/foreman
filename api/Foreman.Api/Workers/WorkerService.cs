@@ -48,12 +48,16 @@ public sealed record WorkerJobDto(
     int? ContextLimit = null,
     string? Effort = null);
 
-/// <summary><see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.</summary>
+/// <summary>
+/// <see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.
+/// <see cref="Stops"/>: sessions it runs that someone asked to stop: end their agent, and finish the turn as stopped.
+/// </summary>
 public sealed record PollResultDto(
     Guid WorkerId,
     string WorkerName,
     IReadOnlyList<WorkerJobDto> Jobs,
-    IReadOnlyList<ProcessCommandDto>? Commands = null);
+    IReadOnlyList<ProcessCommandDto>? Commands = null,
+    IReadOnlyList<Guid>? Stops = null);
 
 /// <summary>
 /// Pairing daemons with their owner, and the daemon's side of a session: taking
@@ -65,6 +69,9 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     public const int PairingPollSeconds = 3;
     public const string PairPath = "/pair";
     public const string AgentName = "Claude Code";
+
+    /// <summary>The note a stopped turn leaves in the conversation.</summary>
+    public const string StoppedText = "Stopped before the turn was done. What was asked until now will not run; send a message to go on.";
     public const int MaxCapacity = 8;
     public const int MaxSteps = 200;
     public const int StepMaxLength = 500;
@@ -328,11 +335,30 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     /// <paramref name="handledThrough"/>; if people wrote more meanwhile, the
     /// session is queued again for the next turn, else it is idle (or failed).
     /// </summary>
-    public async Task Finish(Guid workerId, Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct)
+    /// <param name="stopped">
+    /// Someone stopped the turn: the session goes idle, and what was asked of it
+    /// until now, also since the turn began, will not run.
+    /// </param>
+    public async Task Finish(Guid workerId, Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct,
+        bool stopped = false)
     {
         var session = await RunningHere(workerId, sessionId, ct);
         var now = Now;
         session.HandledThroughMessageId = Math.Max(session.HandledThroughMessageId, handledThrough);
+        if (stopped)
+        {
+            failed = false;
+            var last = await db.SessionMessages.Where(m => m.SessionId == sessionId).MaxAsync(m => (long?)m.Id, ct) ?? 0;
+            session.HandledThroughMessageId = Math.Max(session.HandledThroughMessageId, last);
+            db.SessionMessages.Add(new SessionMessage
+            {
+                SessionId = session.Id,
+                AuthorKind = ActorKind.Agent,
+                AuthorName = AgentName,
+                Text = StoppedText,
+                CreatedAt = now,
+            });
+        }
         if (!string.IsNullOrWhiteSpace(agentSessionId)) session.AgentSessionId = agentSessionId.Trim()[..Math.Min(agentSessionId.Trim().Length, 200)];
         if (failed && !string.IsNullOrWhiteSpace(error))
             db.SessionMessages.Add(new SessionMessage

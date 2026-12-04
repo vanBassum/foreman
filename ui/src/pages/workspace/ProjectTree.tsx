@@ -1,5 +1,12 @@
-import type { MouseEvent } from "react"
-import { Bot, ChevronRight, FolderGit2, Plus, Users } from "lucide-react"
+import { useState, type MouseEvent } from "react"
+import {
+  Archive,
+  Bot,
+  ChevronRight,
+  FolderGit2,
+  Plus,
+  Users,
+} from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Link, useLocation, useNavigate } from "react-router-dom"
 
@@ -98,12 +105,46 @@ function SessionRow({
   )
 }
 
+/** A project's archived sessions, folded away until asked for. */
+function ArchivedRows({ sessions }: { sessions: Session[] }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <SidebarMenuSubItem>
+        <SidebarMenuSubButton asChild>
+          <button
+            type="button"
+            onClick={() => setOpen(!open)}
+            aria-expanded={open}
+            className="w-full text-muted-foreground"
+          >
+            <Archive />
+            <span className="truncate text-xs">
+              {t("workspace.archived", { count: sessions.length })}
+            </span>
+            <ChevronRight
+              className={cn(
+                "ml-auto transition-transform",
+                open && "rotate-90"
+              )}
+            />
+          </button>
+        </SidebarMenuSubButton>
+      </SidebarMenuSubItem>
+      {open && sessions.map((s) => <SessionRow key={s.id} session={s} />)}
+    </>
+  )
+}
+
 export function ProjectTree() {
   const { t } = useTranslation()
   const { loaded, failed, projects, sessions, startNewSession } = useWorkspace()
   const { setOpenMobile } = useSidebar()
   const { pathname } = useLocation()
-  const waiting = sessions.filter((s) => s.status === "waiting")
+  const waiting = sessions.filter(
+    (s) => s.status === "waiting" && !s.archivedAt
+  )
 
   return (
     <>
@@ -151,7 +192,9 @@ export function ProjectTree() {
           )}
           <SidebarMenu aria-label={t("rail.projects")}>
             {projects.map((project) => {
-              const own = sessions.filter((s) => s.projectId === project.id)
+              const all = sessions.filter((s) => s.projectId === project.id)
+              const own = all.filter((s) => !s.archivedAt)
+              const archived = all.filter((s) => s.archivedAt)
               const waitingHere = own.filter(
                 (s) => s.status === "waiting"
               ).length
@@ -218,6 +261,9 @@ export function ProjectTree() {
                         {own.map((s) => (
                           <SessionRow key={s.id} session={s} />
                         ))}
+                        {archived.length > 0 && (
+                          <ArchivedRows sessions={archived} />
+                        )}
                       </SidebarMenuSub>
                     </CollapsibleContent>
                   </SidebarMenuItem>

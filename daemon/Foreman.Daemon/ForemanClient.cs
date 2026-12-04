@@ -47,7 +47,9 @@ public sealed record Job(
 /// <summary>What the person asked for in the UI: "stop", "restart" or "remove" a process.</summary>
 public sealed record ProcessCommand(Guid ProcessId, string Action);
 
-public sealed record PollResult(Guid WorkerId, string WorkerName, IReadOnlyList<Job> Jobs, IReadOnlyList<ProcessCommand>? Commands = null);
+/// <param name="Stops">Sessions this worker runs that someone stopped in Foreman.</param>
+public sealed record PollResult(Guid WorkerId, string WorkerName, IReadOnlyList<Job> Jobs, IReadOnlyList<ProcessCommand>? Commands = null,
+    IReadOnlyList<Guid>? Stops = null);
 
 /// <summary>One worker build Foreman offers (api/Foreman.Api/Workers/WorkerReleases.cs).</summary>
 public sealed record WorkerReleaseFile(string Rid, string Url, string Sha256, long Size);
@@ -98,9 +100,9 @@ public sealed class ForemanClient(HttpClient http)
         Send<JsonElement>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/messages", new { text, steps, contextTokens }, ct);
 
     public Task Finish(Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct,
-        int? contextTokens = null, int? contextWindow = null, TurnUsage? usage = null) =>
+        int? contextTokens = null, int? contextWindow = null, TurnUsage? usage = null, bool stopped = false) =>
         Send<JsonElement?>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/finish",
-            new { handledThrough, agentSessionId, failed, error, contextTokens, contextWindow, usage }, ct);
+            new { handledThrough, agentSessionId, failed, error, contextTokens, contextWindow, usage, stopped }, ct);
 
     /// <summary>The agent names its session anew.</summary>
     public Task SetTitle(Guid sessionId, string title, CancellationToken ct) =>

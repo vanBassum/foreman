@@ -80,22 +80,33 @@ public sealed class ForemanTools(
         "Set up with create_project and add_repository; see the machines with list_workers. " +
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
-        "A session in status 'waiting' needs an answer: answer_session. " +
+        "A session in status 'waiting' needs an answer: answer_session. stop_session ends a session's agent; " +
+        "archive_session puts a finished session out of the active list (restore_session brings it back), delete_session deletes it. " +
         "A project has goals (list_goals, create_goal, update_goal): what it means to reach, with a status you set " +
         "(open, inProgress, done, cancelled); a session can work towards one goal (start_session with goalId, link_session_to_goal), " +
         "and a goal shows how many of its sessions are queued, running, waiting, idle or failed. " +
         "A session's agent runs on a model, at an effort level, within a context limit: Claude Opus 5.5, medium effort and 200k tokens unless chosen otherwise; " +
         "Claude Code compacts the conversation when it reaches the limit. " +
         "list_models gives the choices; pick them in start_session (model, effort, contextLimit) or change them for a session's next turn with set_session_model. " +
-        "A session's usage says what its agent has spent: model calls, tokens in and out, and tokens read from and written to the prompt cache; " +
-        "every call reads the whole conversation again, so a long conversation costs on every call. " +
         "How many sessions run at once on a worker is its limit (get_worker_limit, set_worker_limit); more stay queued until a place frees up. " +
-        "Keep sessions focused: a session's agent carries its whole conversation along, and contextTokens of contextWindow says how full it is. " +
-        "Start a new session (start_session, with a short summary of what it needs to know) for each separate piece of work, " +
-        "and when a session's context is more than about half full; send_message only for follow-ups that need what the session has built up. " +
         "Agents run dev servers as processes: list_processes gives them with links for the user's browser, process_output their output, " +
         "and app_link a link you can fetch or browse yourself to test an app. " +
-        "The tools act with the rights of the person who connected you, and everything you do shows as done by you on their behalf.";
+        "The tools act with the rights of the person who connected you, and everything you do shows as done by you on their behalf.\n\n" +
+        "Sessions spend the user's Claude subscription, and its limits are easily reached. Every model call of an agent reads its whole conversation again, " +
+        "so what a session costs grows with its number of calls times the size of its conversation, and sessions side by side multiply it. " +
+        "A session's usage says what it spent; get_usage says how much of the subscription's limits is used. Work with it as follows:\n" +
+        "- A question is not an order to build. Answer it yourself when you can; otherwise one session that only answers: no code changes, tests or commits unless the user asks for them.\n" +
+        "- One session per request of the user. Run sessions side by side only when the user asks for it, or when the pieces are large and truly independent; never more than two at once.\n" +
+        "- Gather follow-ups and send them in one message: each message is a new turn that reads the whole conversation again.\n" +
+        "- Go on in a session that already knows the work (send_message) while its context is less than about half full (contextTokens of contextWindow); " +
+        "a new session first spends tens of thousands of tokens reading the code again. Start a new one, with a short summary of what it needs to know, " +
+        "for unrelated work or when the context is more than half full.\n" +
+        "- Tell the agent where to look (files, functions, what was decided), so it does not explore the whole codebase.\n" +
+        "- Choose the model for the task: claude-haiku-5-5 for simple inventories and status questions, claude-sonnet-5-5 for regular implementation, " +
+        "UI changes and bug fixes, claude-opus-5-5 (the default) for complex architecture, hard bugs and fundamental design decisions. Medium effort unless the work is hard.\n" +
+        "- Check get_usage before starting work. Above 50% of a limit, be frugal: nothing side by side, the smallest model that suffices. " +
+        "Above 80%, start no new building work without the user's go-ahead.\n" +
+        "- Stop a session (stop_session) that goes the wrong way or does more than asked, rather than letting it run on.";
 
     private const string ModelParameter =
         "The model the agent runs on: claude-opus-5-5 (default), claude-sonnet-5-5, claude-haiku-5-5 or claude-fable-5-2; " +
@@ -141,6 +152,14 @@ public sealed class ForemanTools(
         $"{auth.Value.PublicOrigin}/api/forward/open?worker={workerId}&port={port}";
 
     /* --------------------------------- user --------------------------------- */
+
+    [McpServerTool(Name = "get_usage", ReadOnly = true),
+     Description("How much of the user's Claude subscription limits is used, per worker of theirs, as its Claude Code last read it: " +
+                 "per limit (kind 'session' is the five-hour window, 'weekly_all' the week of all models, 'weekly_scoped' one model's week) " +
+                 "the percent used, when it resets and when it was read. Workers signed in with the same account show the same limits: never add them up. " +
+                 "Check it before starting work: above 50% be frugal, above 80% start no new building work without the user's go-ahead.")]
+    public Task<List<WorkerUsageDto>> GetUsage(CancellationToken ct = default) =>
+        Run(() => workspace.ListUsage(Acting, ct));
 
     [McpServerTool(Name = "who_am_i", ReadOnly = true), Description("The Foreman user you act for.")]
     public WhoAmIInfo WhoAmI()
@@ -417,13 +436,14 @@ public sealed class ForemanTools(
     /* ------------------------------- sessions ------------------------------- */
 
     [McpServerTool(Name = "list_sessions", ReadOnly = true),
-     Description("Sessions, most recently changed first, optionally of one project and in one status.")]
+     Description("Sessions, most recently changed first, optionally of one project and in one status; the active ones unless you ask for the archived ones.")]
     public Task<List<SessionDto>> ListSessions(
         [Description("Project id or name. Leave out for all projects.")] string? project = null,
         [Description("Only sessions in this status.")] AgentSessionStatus? status = null,
+        [Description("true for the archived sessions instead of the active ones.")] bool archived = false,
         CancellationToken ct = default) =>
         Run(async () => await workspace.ListSessions(
-            Acting, project is null ? null : await workspace.ResolveProject(Acting, project, ct), status, ct));
+            Acting, project is null ? null : await workspace.ResolveProject(Acting, project, ct), status, ct, archived));
 
     [McpServerTool(Name = "get_session", ReadOnly = true),
      Description("A session with its conversation. Pass afterMessageId to get only the messages since that one.")]
@@ -472,6 +492,24 @@ public sealed class ForemanTools(
         [Description(EffortParameter)] string? effort = null,
         CancellationToken ct = default) =>
         Run(async () => await workspace.SetSessionModel(Acting, sessionId, model, contextLimit, ct, effort));
+
+    [McpServerTool(Name = "stop_session", Destructive = false),
+     Description("Stops a session's agent: a running one within a few seconds (stopping is true until then), a queued or waiting one at once. " +
+                 "The session goes idle; what was asked of it until now will not run, and what the agent already changed stays on its branch. " +
+                 "Send a message to go on. Anyone in the project can stop a session.")]
+    public Task<SessionDto> StopSession(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.StopSession(Acting, sessionId, ct));
+
+    [McpServerTool(Name = "archive_session", Destructive = false),
+     Description("Puts a finished (idle or failed) session out of the active list. Its conversation and branch stay; " +
+                 "list_sessions with archived true finds it, and restore_session or a new message brings it back.")]
+    public Task<SessionDto> ArchiveSession(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.ArchiveSession(Acting, sessionId, ct));
+
+    [McpServerTool(Name = "restore_session", Destructive = false),
+     Description("Brings an archived session back into the active list, as it was.")]
+    public Task<SessionDto> RestoreSession(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.RestoreSession(Acting, sessionId, ct));
 
     [McpServerTool(Name = "delete_session", Destructive = true),
      Description("Deletes a session with its whole conversation, for everyone in the project. This cannot be undone. " +

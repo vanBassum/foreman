@@ -196,6 +196,31 @@ public sealed class WorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_stopped_session_has_its_worker_end_the_agent_and_goes_idle_with_nothing_left_to_run()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var (_, session) = await StartSession(ann);
+        var job = Assert.Single((await Poll(token)).Jobs);
+        Assert.Empty((await Poll(token, session.Id)).Stops ?? []);
+        await Read<MessageDto>(await Ui(HttpMethod.Post, $"/api/sessions/{session.Id}/messages", ann, new { text = "And a test." }));
+
+        var stopping = await Read<SessionDto>(await Ui(HttpMethod.Post, $"/api/sessions/{session.Id}/stop", ann));
+        Assert.Equal((AgentSessionStatus.Running, true), (stopping.Status, stopping.Stopping));
+        // The worker hears of it with its poll, while it still runs the session.
+        Assert.Equal([session.Id], (await Poll(token, session.Id)).Stops!);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Daemon($"/api/worker/sessions/{session.Id}/finish", token,
+            new { handledThrough = job.Messages[^1].Id, failed = true, error = "killed", stopped = true })).StatusCode);
+        var stopped = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Sessions.Single(s => s.Id == session.Id);
+        Assert.Equal((AgentSessionStatus.Idle, false), (stopped.Status, stopped.Stopping));
+        // The message sent during the turn will not run, and the stop is said in the conversation.
+        Assert.Empty((await Poll(token)).Jobs);
+        var messages = await Read<List<MessageDto>>(await Ui(HttpMethod.Get, $"/api/sessions/{session.Id}/messages", ann));
+        Assert.Equal(WorkerService.StoppedText, messages[^1].Text);
+    }
+
+    [Fact]
     public async Task A_session_the_daemon_lost_on_a_restart_is_taken_up_again()
     {
         var ann = await SignIn();

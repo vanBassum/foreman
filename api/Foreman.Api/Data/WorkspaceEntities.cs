@@ -203,6 +203,9 @@ public sealed class AgentSession
     /// <summary>The last change: a message, a status. The list sorts on it.</summary>
     public DateTime UpdatedAt { get; set; }
 
+    /// <summary>When it was put away, out of the active list; null while it is active. Its conversation and branch stay.</summary>
+    public DateTime? ArchivedAt { get; set; }
+
     /// <summary>The worker working on it now (Running), or that last did.</summary>
     public Guid? WorkerId { get; set; }
 

@@ -51,8 +51,9 @@ public sealed record WorkerUsageDto(Guid WorkerId, string WorkerName, bool Onlin
 /// <summary>
 /// The Claude subscription usage of each worker, as its daemon last reported it
 /// in its poll. It is the worker owner's own account, so only the owner sees
-/// it: never the people of a project the worker is lent to, never in the
-/// workspace or over MCP. Kept in memory only, as the processes are: the daemon
+/// it, and the AI they connected (get_usage, to spare the limits): never the
+/// people of a project the worker is lent to, never in the workspace. Kept in
+/// memory only, as the processes are: the daemon
 /// keeps its last report and sends it with every poll.
 /// </summary>
 public sealed class WorkerUsage(TimeProvider clock)

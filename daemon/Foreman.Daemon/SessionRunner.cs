@@ -10,7 +10,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
 {
     private const int ErrorTailLength = 2000;
 
-    public async Task Run(Job job, CancellationToken ct)
+    /// <param name="stop">Cancelled when someone stops the session in Foreman: the agent ends, and the turn finishes as stopped.</param>
+    public async Task Run(Job job, CancellationToken ct, CancellationToken stop = default)
     {
         var handled = job.Messages.Count > 0 ? job.Messages.Max(m => m.Id) : 0;
         string? agentSessionId = job.AgentSessionId;
@@ -25,9 +26,16 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 return;
             }
 
-            var (failed, error, transcript) = await RunClaude(job, folder, branch, ct);
-            await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed, error, ct,
-                transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage);
+            if (stop.IsCancellationRequested)
+            {
+                await client.Finish(job.SessionId, handled, agentSessionId, failed: false, error: null, ct, stopped: true);
+                return;
+            }
+
+            var (failed, error, transcript) = await RunClaude(job, folder, branch, ct, stop);
+            var stopped = stop.IsCancellationRequested;
+            await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed && !stopped, stopped ? null : error, ct,
+                transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage, stopped);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -45,7 +53,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         }
     }
 
-    private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch, CancellationToken ct)
+    private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch, CancellationToken ct,
+        CancellationToken stop)
     {
         var arguments = new List<string>
         {
@@ -72,6 +81,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         using var process = System.Diagnostics.Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Could not start {options.Claude.Command}.");
         using var kill = ct.Register(() => Processes.Kill(process));
+        using var stopped = stop.Register(() => Processes.Kill(process));
 
         // The prompt goes in on stdin: no limit on its length, no quoting.
         await process.StandardInput.WriteAsync(Prompt(job));

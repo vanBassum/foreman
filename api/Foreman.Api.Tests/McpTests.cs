@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Foreman.Api.Data;
 using Foreman.Api.Mcp;
+using Foreman.Api.Workers;
 
 namespace Foreman.Api.Tests;
 
@@ -284,6 +285,51 @@ public class McpTests : IDisposable
         await Tool(ann, "delete_session", new { sessionId = anns });
         Assert.Contains("session_not_found", await ToolError(ann, "get_session", new { sessionId = anns }));
         Assert.Equal(bobs, Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!["id"]!.GetValue<Guid>());
+    }
+
+    [Fact]
+    public async Task An_ai_archives_and_restores_a_session_and_stops_one_that_waits_its_turn()
+    {
+        var ann = await Connect(await Join("ann@example.com"));
+        await Tool(ann, "create_project", new { name = "SourFace" });
+        var id = (await Tool(ann, "start_session", new { project = "SourFace", message = "Try." }))!["id"]!.GetValue<Guid>();
+
+        // Queued: only stopped first, and then nothing of it runs.
+        Assert.Contains("session_active", await ToolError(ann, "archive_session", new { sessionId = id }));
+        var stopped = (await Tool(ann, "stop_session", new { sessionId = id }))!;
+        Assert.Equal(("Idle", false), (stopped["status"]!.GetValue<string>(), stopped["stopping"]!.GetValue<bool>()));
+        Assert.Contains("not_running", await ToolError(ann, "stop_session", new { sessionId = id }));
+
+        var archived = (await Tool(ann, "archive_session", new { sessionId = id }))!;
+        Assert.NotNull(archived["archivedAt"]);
+        Assert.Empty((await Tool(ann, "list_sessions"))!.AsArray());
+        Assert.Equal(id, Assert.Single((await Tool(ann, "list_sessions", new { archived = true }))!.AsArray())!["id"]!.GetValue<Guid>());
+
+        Assert.Null((await Tool(ann, "restore_session", new { sessionId = id }))!["archivedAt"]);
+        await Tool(ann, "archive_session", new { sessionId = id });
+        // A new message brings it back, to work on.
+        await Tool(ann, "send_message", new { sessionId = id, text = "Go on." });
+        var back = Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!;
+        Assert.Equal(("Queued", true), (back["status"]!.GetValue<string>(), back["archivedAt"] is null));
+    }
+
+    [Fact]
+    public async Task An_ai_reads_the_subscription_usage_of_the_users_own_workers()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        var worker = await AddWorker(p, "desk");
+        var at = _factory.Clock.GetUtcNow();
+        _factory.Services.GetRequiredService<WorkerUsage>().Reported(worker,
+            new UsageReportInput([new UsageWindowInput("session", null, 62.5, at.AddHours(2), null, at)]));
+
+        var usage = Assert.Single((await Tool(token, "get_usage"))!.AsArray())!;
+        Assert.Equal("desk", usage["workerName"]!.GetValue<string>());
+        var window = Assert.Single(usage["usage"]!["windows"]!.AsArray())!;
+        Assert.Equal(("session", 62.5), (window["kind"]!.GetValue<string>(), window["percent"]!.GetValue<double>()));
+
+        var bob = await Connect(await Join("bob@example.com"));
+        Assert.Empty((await Tool(bob, "get_usage"))!.AsArray());
     }
 
     [Fact]

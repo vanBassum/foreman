@@ -1,11 +1,14 @@
 import { useState, type ReactNode } from "react"
 import {
   AppWindow,
+  Archive,
+  ArchiveRestore,
   CircleCheck,
   ExternalLink,
   FolderGit2,
   GitBranch,
   Plus,
+  Square,
   Trash2,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -26,7 +29,14 @@ import {
 
 import { ApiError } from "@/lib/api"
 
-import { deleteSession, setSessionGoal, WORKSPACE_KEY } from "./api"
+import {
+  archiveSession,
+  deleteSession,
+  restoreSession,
+  setSessionGoal,
+  stopSession,
+  WORKSPACE_KEY,
+} from "./api"
 import { appUrl, mentionedPorts } from "./apps"
 import { ProcessDot } from "./ProcessBits"
 
@@ -123,11 +133,52 @@ function SessionGoal({ session }: { session: Session }) {
   )
 }
 
-/** Deletes the session, after asking; its tabs close once the list no longer has it. */
-function DeleteSession({ session }: { session: Session }) {
+/** A quiet button among the session's actions. */
+function Action({
+  icon,
+  label,
+  title,
+  disabled,
+  danger,
+  onClick,
+}: {
+  icon: ReactNode
+  label: string
+  title?: string
+  disabled?: boolean
+  danger?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className={`flex items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-muted-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 ${danger ? "hover:text-destructive" : "hover:text-foreground"}`}
+    >
+      {icon}
+      {label}
+    </button>
+  )
+}
+
+/**
+ * What can be done with the session as a whole: stop its agent, archive or
+ * restore it, delete it (after asking; its tabs close once the list no longer has it).
+ */
+function SessionActions({ session }: { session: Session }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [asking, setAsking] = useState(false)
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: WORKSPACE_KEY, exact: true })
+  const busy =
+    session.status === "running" ||
+    session.status === "queued" ||
+    session.status === "waiting"
+  const act = (call: (id: string) => Promise<unknown>) => () =>
+    call(session.id).then(refresh, () => toast.error(t("common.error")))
   const fail = (e: unknown) => {
     const code = e instanceof ApiError ? e.code : null
     toast.error(
@@ -139,19 +190,42 @@ function DeleteSession({ session }: { session: Session }) {
     )
   }
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setAsking(true)}
-        disabled={session.status === "running"}
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {busy && (
+        <Action
+          icon={<Square />}
+          label={t(session.stopping ? "details.stopping" : "details.stop")}
+          title={t("details.stopHint")}
+          disabled={session.stopping}
+          onClick={act(stopSession)}
+        />
+      )}
+      {session.archivedAt ? (
+        <Action
+          icon={<ArchiveRestore />}
+          label={t("details.restore")}
+          onClick={act(restoreSession)}
+        />
+      ) : (
+        !busy && (
+          <Action
+            icon={<Archive />}
+            label={t("details.archive")}
+            title={t("details.archiveHint")}
+            onClick={act(archiveSession)}
+          />
+        )
+      )}
+      <Action
+        icon={<Trash2 />}
+        label={t("details.delete")}
         title={
           session.status === "running" ? t("details.deleteRunning") : undefined
         }
-        className="flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:text-destructive disabled:pointer-events-none disabled:opacity-50"
-      >
-        <Trash2 className="size-3.5" />
-        {t("details.delete")}
-      </button>
+        disabled={session.status === "running"}
+        danger
+        onClick={() => setAsking(true)}
+      />
       {asking && (
         <ConfirmDialog
           open
@@ -172,7 +246,7 @@ function DeleteSession({ session }: { session: Session }) {
           }}
         />
       )}
-    </>
+    </div>
   )
 }
 
@@ -258,7 +332,10 @@ export function SessionInfo({
         <Row label={t("details.goal")}>
           <SessionGoal session={session} />
         </Row>
-        <DeleteSession session={session} />
+        {session.archivedAt && (
+          <Row label={t("details.archived")}>{clock(session.archivedAt)}</Row>
+        )}
+        <SessionActions session={session} />
       </Block>
 
       {session.usage?.calls ? (

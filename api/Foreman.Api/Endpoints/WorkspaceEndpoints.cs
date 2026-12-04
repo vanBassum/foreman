@@ -122,6 +122,21 @@ public static class WorkspaceEndpoints
             })
             .WithName("Session_Delete");
 
+        group.MapPost("/sessions/{id:guid}/stop", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.StopSession(Acting.From(http.User), id, ct)))
+            .WithName("Session_Stop")
+            .Produces<SessionDto>();
+
+        group.MapPost("/sessions/{id:guid}/archive", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.ArchiveSession(Acting.From(http.User), id, ct)))
+            .WithName("Session_Archive")
+            .Produces<SessionDto>();
+
+        group.MapPost("/sessions/{id:guid}/restore", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.RestoreSession(Acting.From(http.User), id, ct)))
+            .WithName("Session_Restore")
+            .Produces<SessionDto>();
+
         group.MapPost("/projects/{id:guid}/goals", async (Guid id, GoalInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
                 Results.Ok(await ws.CreateGoal(Acting.From(http.User), id, input.Title, input.Description, input.Status, ct)))
             .WithName("Goal_Create")
