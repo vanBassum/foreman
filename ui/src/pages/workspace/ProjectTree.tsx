@@ -20,6 +20,7 @@ import {
   SidebarMenuSub,
   SidebarMenuSubButton,
   SidebarMenuSubItem,
+  useSidebar,
 } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 
@@ -35,10 +36,13 @@ import { useWorkspace } from "./WorkspaceProvider"
 
 function useOpen() {
   const { openSession } = useWorkspace()
+  const { setOpenMobile } = useSidebar()
   const navigate = useNavigate()
   const { pathname } = useLocation()
   return (session: Session, event: MouseEvent) => {
     openSession(session.id, { split: event.ctrlKey || event.metaKey })
+    // On a phone the sidebar covers the session: get it out of the way.
+    setOpenMobile(false)
     if (pathname !== "/") navigate("/")
   }
 }

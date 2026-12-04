@@ -23,8 +23,9 @@ import { useWorkspace } from "./WorkspaceProvider"
 const ACTIVITY = 5
 
 /* -------------------------------------------------------------------------- */
-/*  Beside a session, when there is room: its project and repositories, where */
-/*  and since when it runs, and what the agent did last.                      */
+/*  The session in front, as tabs of the panel below: its project and         */
+/*  repositories, where and since when it runs, what the agent did last, and  */
+/*  its apps. Below rather than beside, so it fits a phone as well.           */
 /* -------------------------------------------------------------------------- */
 
 /** A quiet section: a small muted heading, no rules between them. */
@@ -46,7 +47,17 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-export function SessionDetails({
+/** The worker a session runs on, or is bound to. */
+function useSessionWorker(session: Session) {
+  const { checkouts, workers } = useWorkspace()
+  const checkout = checkouts.find((c) => c.id === session.checkoutId)
+  const worker = workers.find(
+    (w) => w.id === (checkout?.workerId ?? session.workerId)
+  )
+  return { checkout, worker }
+}
+
+export function SessionInfo({
   session,
   messages,
 }: {
@@ -54,14 +65,11 @@ export function SessionDetails({
   messages: Message[]
 }) {
   const { t } = useTranslation()
-  const { projects, checkouts, workers } = useWorkspace()
+  const { projects } = useWorkspace()
   const clock = useClockTime()
   const ago = useTimeAgo()
   const project = projects.find((p) => p.id === session.projectId)
-  const checkout = checkouts.find((c) => c.id === session.checkoutId)
-  const worker = workers.find(
-    (w) => w.id === (checkout?.workerId ?? session.workerId)
-  )
+  const { checkout, worker } = useSessionWorker(session)
   const activity = messages
     .filter((m) => m.author.kind === "agent")
     .flatMap((m) => m.steps.map((step) => ({ step, at: m.createdAt })))
@@ -69,10 +77,7 @@ export function SessionDetails({
     .reverse()
 
   return (
-    <aside
-      aria-label={t("details.title")}
-      className="hidden w-72 shrink-0 flex-col overflow-y-auto border-l @4xl:flex"
-    >
+    <div className="grid h-full grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] content-start overflow-y-auto">
       <Block title={t("details.project")}>
         <p className="truncate text-sm font-medium">{project?.name}</p>
         {project?.repositories.length ? (
@@ -119,10 +124,6 @@ export function SessionDetails({
         </Row>
       </Block>
 
-      {worker && (
-        <Apps workerId={worker.id} sessionId={session.id} messages={messages} />
-      )}
-
       <Block title={t("details.activity")}>
         {activity.length ? (
           <ul className="flex flex-col gap-1.5">
@@ -144,7 +145,29 @@ export function SessionDetails({
           </p>
         )}
       </Block>
-    </aside>
+    </div>
+  )
+}
+
+export function SessionApps({
+  session,
+  messages,
+}: {
+  session: Session
+  messages: Message[]
+}) {
+  const { t } = useTranslation()
+  const { worker } = useSessionWorker(session)
+  return (
+    <div className="h-full overflow-y-auto">
+      {worker ? (
+        <Apps workerId={worker.id} sessionId={session.id} messages={messages} />
+      ) : (
+        <p className="p-4 text-sm text-muted-foreground">
+          {t("details.noWorker")}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -251,32 +274,32 @@ function Apps({
         <p className="text-xs text-muted-foreground">{t("details.appsHint")}</p>
       )}
       {asking ? (
-      <form
-        className="flex gap-1.5"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (!valid) return
-          window.open(
-            appUrl(workerId, { port: Number(port), path: "/" }),
-            "_blank",
-            "noopener"
-          )
-        }}
-      >
-        <Input
-          autoFocus
-          value={port}
-          onChange={(e) => setPort(e.target.value.trim())}
-          onKeyDown={(e) => e.key === "Escape" && setAsking(false)}
-          inputMode="numeric"
-          placeholder={t("details.port")}
-          aria-label={t("details.port")}
-          className="h-7 font-mono text-xs"
-        />
-        <Button type="submit" size="sm" variant="outline" disabled={!valid}>
-          {t("details.open")}
-        </Button>
-      </form>
+        <form
+          className="flex gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!valid) return
+            window.open(
+              appUrl(workerId, { port: Number(port), path: "/" }),
+              "_blank",
+              "noopener"
+            )
+          }}
+        >
+          <Input
+            autoFocus
+            value={port}
+            onChange={(e) => setPort(e.target.value.trim())}
+            onKeyDown={(e) => e.key === "Escape" && setAsking(false)}
+            inputMode="numeric"
+            placeholder={t("details.port")}
+            aria-label={t("details.port")}
+            className="h-7 font-mono text-xs"
+          />
+          <Button type="submit" size="sm" variant="outline" disabled={!valid}>
+            {t("details.open")}
+          </Button>
+        </form>
       ) : (
         <button
           type="button"

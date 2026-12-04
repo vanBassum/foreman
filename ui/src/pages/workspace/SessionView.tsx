@@ -27,7 +27,6 @@ import { cn } from "@/lib/utils"
 import { useMessages } from "./api"
 import { appUrl, localApp } from "./apps"
 import type { Message, Session } from "./model"
-import { SessionDetails } from "./SessionDetails"
 import {
   ActorIcon,
   StatusBadge,
@@ -293,16 +292,16 @@ export function SessionView({ session }: { session: Session }) {
     (w) => w.id === (checkout?.workerId ?? session.workerId)
   )
   const messages = useMessages(session.id)
-  const list_ = messages.data ?? []
+  const count = messages.data?.length ?? 0
 
   // New messages come in at the bottom: keep them in view.
   const list = useRef<HTMLDivElement>(null)
   useEffect(() => {
     list.current?.scrollTo({ top: list.current.scrollHeight })
-  }, [list_.length, session.status])
+  }, [count, session.status])
 
   return (
-    <div className="@container flex min-h-0 flex-1">
+    <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-2">
           <h2 className="mr-auto flex min-w-0 items-baseline gap-1.5">
@@ -312,7 +311,7 @@ export function SessionView({ session }: { session: Session }) {
             </span>
           </h2>
           {checkout && (
-            <Chip icon={<GitBranch />} mono className="@4xl:hidden">
+            <Chip icon={<GitBranch />} mono>
               {checkout.branch}
             </Chip>
           )}
@@ -320,7 +319,6 @@ export function SessionView({ session }: { session: Session }) {
             <Chip
               icon={<Monitor />}
               title={worker.online ? undefined : t("workspace.workerOffline")}
-              className="@4xl:hidden"
             >
               <span className={cn(!worker.online && "text-muted-foreground")}>
                 {worker.name}
@@ -362,8 +360,6 @@ export function SessionView({ session }: { session: Session }) {
           />
         </div>
       </div>
-
-      <SessionDetails session={session} messages={list_} />
     </div>
   )
 }

@@ -22,22 +22,27 @@ import {
 import type { TranslationKey } from "@/i18n"
 import { cn } from "@/lib/utils"
 
+import { useMessages } from "./api"
 import { appUrl } from "./apps"
-import type { Process } from "./model"
+import type { Process, Session } from "./model"
 import { ProcessDot } from "./ProcessBits"
+import { SessionApps, SessionInfo } from "./SessionDetails"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
-/*  Terminals and files of the workers.         They do not follow the     */
-/*  session in front: a process runs whichever session is open, so this      */
-/*  panel has its own choice of worker.                                       */
+/*  The panel below the sessions. Session and Apps follow the session in     */
+/*  front (of the focused pane). Terminals and files do not: a process runs  */
+/*  whichever session is open, so those have their own choice of worker.     */
 /* -------------------------------------------------------------------------- */
 
-type Tool = "terminals" | "files"
+type Tool = "session" | "apps" | "terminals" | "files"
 const TOOLS: { id: Tool; label: TranslationKey }[] = [
+  { id: "session", label: "tools.session" },
+  { id: "apps", label: "tools.apps" },
   { id: "terminals", label: "tools.terminals" },
   { id: "files", label: "tools.files" },
 ]
+const PER_WORKER: Tool[] = ["terminals", "files"]
 const ALL = "all"
 
 function Terminal({ process: p }: { process: Process }) {
@@ -227,6 +232,16 @@ function Files({ workerId }: { workerId: string }) {
   )
 }
 
+/** Session or Apps of the session in front, with its conversation for the activity and the ports it mentioned. */
+function OfSession({ tool, session }: { tool: Tool; session: Session }) {
+  const messages = useMessages(session.id).data ?? []
+  return tool === "apps" ? (
+    <SessionApps session={session} messages={messages} />
+  ) : (
+    <SessionInfo session={session} messages={messages} />
+  )
+}
+
 export function ToolPanel({
   collapsed,
   onCollapsedChange,
@@ -235,8 +250,10 @@ export function ToolPanel({
   onCollapsedChange: (collapsed: boolean) => void
 }) {
   const { t } = useTranslation()
-  const { workers, processes } = useWorkspace()
-  const [tool, setTool] = useState<Tool>("terminals")
+  const { workers, processes, sessions, panes, focusedPaneId } = useWorkspace()
+  const [tool, setTool] = useState<Tool>("session")
+  const pane = panes.find((p) => p.id === focusedPaneId)
+  const front = sessions.find((s) => s.id === pane?.active)
   const [workerId, setWorkerId] = useState(ALL)
   const shown = processes.filter(
     (p) => workerId === ALL || p.workerId === workerId
@@ -248,7 +265,10 @@ export function ToolPanel({
       className="flex h-full min-h-0 flex-col bg-sidebar"
     >
       <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
-        <div role="tablist" className="flex items-center gap-0.5">
+        <div
+          role="tablist"
+          className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
+        >
           {TOOLS.map(({ id, label }) => (
             <button
               key={id}
@@ -260,7 +280,7 @@ export function ToolPanel({
                 onCollapsedChange(false)
               }}
               className={cn(
-                "rounded-md px-2 py-1 text-xs",
+                "shrink-0 rounded-md px-2 py-1 text-xs",
                 tool === id && !collapsed
                   ? "bg-background font-medium text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
@@ -270,12 +290,12 @@ export function ToolPanel({
             </button>
           ))}
         </div>
-        <div className="ml-auto flex items-center gap-1">
-          {!collapsed && (
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {!collapsed && PER_WORKER.includes(tool) && (
             <Select value={workerId} onValueChange={setWorkerId}>
               <SelectTrigger
                 size="sm"
-                className="h-6 w-36 text-xs"
+                className="h-6 w-28 text-xs sm:w-36"
                 aria-label={t("tools.worker")}
               >
                 <SelectValue />
@@ -303,6 +323,14 @@ export function ToolPanel({
       </div>
       {!collapsed && (
         <div className="min-h-0 flex-1 bg-background">
+          {(tool === "session" || tool === "apps") &&
+            (front ? (
+              <OfSession tool={tool} session={front} />
+            ) : (
+              <p className="p-4 text-sm text-muted-foreground">
+                {t("tools.noSession")}
+              </p>
+            ))}
           {tool === "terminals" && <Terminals processes={shown} />}
           {tool === "files" && <Files key={workerId} workerId={workerId} />}
         </div>
