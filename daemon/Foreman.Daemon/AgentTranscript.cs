@@ -111,10 +111,21 @@ public sealed class AgentTranscript(string workingDirectory, Func<DateTime>? clo
             "WebFetch" => $"Fetched {Arg("url")}",
             "WebSearch" => $"Searched the web for {Arg("query")}",
             "Task" or "Agent" => $"Asked a subagent: {Arg("description")}",
-            "TodoWrite" => null,
+            "TodoWrite" or "ToolSearch" => null,
+            // The daemon's own process tools.
+            Tools + "start_process" => $"Started {Arg("name")} ({FirstLine(Arg("command"))})",
+            Tools + "restart_process" => $"Restarted {Arg("name")}",
+            Tools + "stop_process" => $"Stopped {Arg("name")}",
+            Tools + "process_output" => $"Read the output of {Arg("name")}",
+            Tools + "list_processes" => null,
+            _ when name.StartsWith("mcp__", StringComparison.Ordinal) && name.Split("__", 3) is [_, var server, var tool] =>
+                $"Used {tool} ({server})",
             _ => $"Used {name}",
         };
     }
+
+    /// <summary>How Claude Code names the tools of the daemon's MCP server.</summary>
+    private const string Tools = "mcp__" + AgentToolServer.ServerName + "__";
 
     private string RelativePath(string? path)
     {

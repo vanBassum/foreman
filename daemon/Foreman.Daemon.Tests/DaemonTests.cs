@@ -56,6 +56,18 @@ public sealed class AgentTranscriptTests
     }
 
     [Fact]
+    public void Process_tools_read_as_what_they_did_and_tool_lookups_not_at_all()
+    {
+        var transcript = new AgentTranscript(Folder);
+        Assert.Empty(transcript.Read(Tool("ToolSearch", Json("{'query':'select:mcp__foreman__start_process'}"))));
+        Assert.Empty(transcript.Read(Tool("mcp__foreman__start_process", Json("{'name':'game','command':'npm run dev'}"))));
+        Assert.Empty(transcript.Read(Tool("mcp__foreman__list_processes", "{}")));
+        Assert.Empty(transcript.Read(Tool("mcp__foreman__restart_process", Json("{'name':'game'}"))));
+        Assert.Empty(transcript.Read(Tool("mcp__github__create_issue", "{}")));
+        Assert.Equal(["Started game (npm run dev)", "Restarted game", "Used create_issue (github)"], transcript.Flush()?.Steps);
+    }
+
+    [Fact]
     public void An_error_result_and_noise_are_read_as_such()
     {
         var transcript = new AgentTranscript(Folder);
