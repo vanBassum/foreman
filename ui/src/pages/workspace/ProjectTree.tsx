@@ -1,6 +1,5 @@
 import { useState, type MouseEvent } from "react"
 import {
-  Archive,
   Bot,
   ChevronRight,
   FolderGit2,
@@ -140,39 +139,7 @@ function EnvironmentRow({ project }: { project: Project }) {
   )
 }
 
-/** A project's archived sessions, folded away until asked for. */
-function ArchivedRows({ sessions }: { sessions: Session[] }) {
-  const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <SidebarMenuSubItem>
-        <SidebarMenuSubButton asChild>
-          <button
-            type="button"
-            onClick={() => setOpen(!open)}
-            aria-expanded={open}
-            className="w-full text-muted-foreground"
-          >
-            <Archive />
-            <span className="truncate text-xs">
-              {t("workspace.archived", { count: sessions.length })}
-            </span>
-            <ChevronRight
-              className={cn(
-                "ml-auto transition-transform",
-                open && "rotate-90"
-              )}
-            />
-          </button>
-        </SidebarMenuSubButton>
-      </SidebarMenuSubItem>
-      {open && sessions.map((s) => <SessionRow key={s.id} session={s} />)}
-    </>
-  )
-}
-
-/** A project's active sessions: the most recent few, the rest folded under "Show N more". */
+/** A project's sessions: the most recent few, the rest folded under "Show N more". */
 function ProjectSessions({ sessions }: { sessions: Session[] }) {
   const { t } = useTranslation()
   const { panes, focusedPaneId } = useWorkspace()
@@ -233,9 +200,7 @@ export function ProjectTree() {
   } = useWorkspace()
   const { setOpenMobile } = useSidebar()
   const { pathname } = useLocation()
-  const waiting = sessions.filter(
-    (s) => s.status === "waiting" && !s.archivedAt
-  )
+  const waiting = sessions.filter((s) => s.status === "waiting")
   // On a phone the dialog comes instead of the sidebar, not over it.
   const newProject = () => {
     setOpenMobile(false)
@@ -298,9 +263,7 @@ export function ProjectTree() {
               </SidebarMenuButton>
             </SidebarMenuItem>
             {projects.map((project) => {
-              const all = sessions.filter((s) => s.projectId === project.id)
-              const own = all.filter((s) => !s.archivedAt)
-              const archived = all.filter((s) => s.archivedAt)
+              const own = sessions.filter((s) => s.projectId === project.id)
               const waitingHere = own.filter(
                 (s) => s.status === "waiting"
               ).length
@@ -369,9 +332,6 @@ export function ProjectTree() {
                       <SidebarMenuSub>
                         <EnvironmentRow project={project} />
                         <ProjectSessions sessions={own} />
-                        {archived.length > 0 && (
-                          <ArchivedRows sessions={archived} />
-                        )}
                       </SidebarMenuSub>
                     </CollapsibleContent>
                   </SidebarMenuItem>

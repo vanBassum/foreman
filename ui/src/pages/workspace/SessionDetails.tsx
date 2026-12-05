@@ -1,8 +1,6 @@
 import { useState, type ReactNode } from "react"
 import {
   AppWindow,
-  Archive,
-  ArchiveRestore,
   CircleCheck,
   ExternalLink,
   FolderGit2,
@@ -32,9 +30,7 @@ import {
 import { ApiError } from "@/lib/api"
 
 import {
-  archiveSession,
   deleteSession,
-  restoreSession,
   setSessionGoal,
   stopSession,
   WORKSPACE_KEY,
@@ -166,8 +162,7 @@ function Action({
 }
 
 /**
- * What can be done with the session as a whole: stop its agent, archive or
- * restore it, delete it (after asking; its tabs close once the list no longer has it).
+ * What can be done with the session as a whole: stop its agent, delete it (after asking; its tabs close once the list no longer has it).
  */
 function SessionActions({ session }: { session: Session }) {
   const { t } = useTranslation()
@@ -201,22 +196,6 @@ function SessionActions({ session }: { session: Session }) {
           disabled={session.stopping}
           onClick={act(stopSession)}
         />
-      )}
-      {session.archivedAt ? (
-        <Action
-          icon={<ArchiveRestore />}
-          label={t("details.restore")}
-          onClick={act(restoreSession)}
-        />
-      ) : (
-        !busy && (
-          <Action
-            icon={<Archive />}
-            label={t("details.archive")}
-            title={t("details.archiveHint")}
-            onClick={act(archiveSession)}
-          />
-        )
       )}
       <Action
         icon={<Trash2 />}
@@ -336,9 +315,6 @@ export function SessionInfo({
         <Row label={t("details.goal")}>
           <SessionGoal session={session} />
         </Row>
-        {session.archivedAt && (
-          <Row label={t("details.archived")}>{clock(session.archivedAt)}</Row>
-        )}
         <SessionActions session={session} />
       </Block>
 

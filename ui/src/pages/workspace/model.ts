@@ -124,7 +124,6 @@ export interface Session {
   /** What the agent has used so far, over all its turns. */
   usage: SessionUsage | null
   /** When it was put out of the active list; null while it is active. */
-  archivedAt: string | null
   /** Someone stopped it: its worker ends the agent at its next poll. */
   stopping: boolean
   /** The goal of the project it works towards; null for none. */

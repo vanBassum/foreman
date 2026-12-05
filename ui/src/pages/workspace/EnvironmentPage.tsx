@@ -558,7 +558,7 @@ function RunDialog({
   const [busy, setBusy] = useState(false)
   // Sessions of the project with a branch: what they built, to try.
   const branches = sessions
-    .filter((s) => s.projectId === project.id && !s.archivedAt && s.checkoutId)
+    .filter((s) => s.projectId === project.id && s.checkoutId)
     .map((s) => ({
       session: s,
       branch: checkouts.find((c) => c.id === s.checkoutId)?.branch,
