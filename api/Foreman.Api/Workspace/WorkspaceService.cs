@@ -828,6 +828,7 @@ public sealed partial class WorkspaceService(
                         .SetProperty(s => s.WaitText, (string?)null)
                         .SetProperty(s => s.UpdatedAt, Now), ct);
                 if (stopped == 0) stops.Ask(session.Id);
+                await db.Entry(session).ReloadAsync(ct);
                 break;
             default:
                 throw WorkspaceException.Conflict("not_running");
