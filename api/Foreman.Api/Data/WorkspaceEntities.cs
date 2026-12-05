@@ -267,7 +267,10 @@ public sealed class AgentSession
     /// <summary>The last change: a message, a status. The list sorts on it.</summary>
     public DateTime UpdatedAt { get; set; }
 
-    /// <summary>When it was put away, out of the active list; null while it is active. Its conversation and branch stay.</summary>
+    /// <summary>
+    /// Legacy: archiving is gone, and nothing reads or writes this any more. The column stays so that no
+    /// data is lost: sessions archived earlier are listed like any other.
+    /// </summary>
     public DateTime? ArchivedAt { get; set; }
 
     /// <summary>The worker working on it now (Running), or that last did.</summary>

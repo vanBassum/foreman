@@ -113,7 +113,7 @@ public sealed class ForemanTools(
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
         "A session in status 'waiting' needs an answer: answer_session. stop_session ends a session's agent; " +
-        "archive_session puts a finished session out of the active list (restore_session brings it back), delete_session deletes it. " +
+        "delete_session deletes one. " +
         "A project has goals (list_goals, create_goal, update_goal): what it means to reach, with a status you set " +
         "(open, inProgress, done, cancelled); a session can work towards one goal (start_session with goalId, link_session_to_goal), " +
         "and a goal shows how many of its sessions are queued, running, waiting, idle or failed. " +
@@ -504,14 +504,13 @@ public sealed class ForemanTools(
     /* ------------------------------- sessions ------------------------------- */
 
     [McpServerTool(Name = "list_sessions", ReadOnly = true),
-     Description("Sessions, most recently changed first, optionally of one project and in one status; the active ones unless you ask for the archived ones.")]
+     Description("Sessions, most recently changed first, optionally of one project and in one status.")]
     public Task<List<SessionDto>> ListSessions(
         [Description("Project id or name. Leave out for all projects.")] string? project = null,
         [Description("Only sessions in this status.")] AgentSessionStatus? status = null,
-        [Description("true for the archived sessions instead of the active ones.")] bool archived = false,
         CancellationToken ct = default) =>
         Run(async () => await workspace.ListSessions(
-            Acting, project is null ? null : await workspace.ResolveProject(Acting, project, ct), status, ct, archived));
+            Acting, project is null ? null : await workspace.ResolveProject(Acting, project, ct), status, ct));
 
     [McpServerTool(Name = "get_session", ReadOnly = true),
      Description("A session with its conversation. Pass afterMessageId to get only the messages since that one.")]
@@ -636,17 +635,6 @@ public sealed class ForemanTools(
                  "Send a message to go on. Anyone in the project can stop a session.")]
     public Task<SessionDto> StopSession(Guid sessionId, CancellationToken ct = default) =>
         Run(() => workspace.StopSession(Acting, sessionId, ct));
-
-    [McpServerTool(Name = "archive_session", Destructive = false),
-     Description("Puts a finished (idle or failed) session out of the active list. Its conversation and branch stay; " +
-                 "list_sessions with archived true finds it, and restore_session or a new message brings it back.")]
-    public Task<SessionDto> ArchiveSession(Guid sessionId, CancellationToken ct = default) =>
-        Run(() => workspace.ArchiveSession(Acting, sessionId, ct));
-
-    [McpServerTool(Name = "restore_session", Destructive = false),
-     Description("Brings an archived session back into the active list, as it was.")]
-    public Task<SessionDto> RestoreSession(Guid sessionId, CancellationToken ct = default) =>
-        Run(() => workspace.RestoreSession(Acting, sessionId, ct));
 
     [McpServerTool(Name = "delete_session", Destructive = true),
      Description("Deletes a session with its whole conversation, for everyone in the project. This cannot be undone. " +

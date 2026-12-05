@@ -385,29 +385,49 @@ public class McpTests : IDisposable
     }
 
     [Fact]
-    public async Task An_ai_archives_and_restores_a_session_and_stops_one_that_waits_its_turn()
+    public async Task An_ai_stops_a_session_that_waits_its_turn_and_archiving_is_gone()
     {
         var ann = await Connect(await Join("ann@example.com"));
         await Tool(ann, "create_project", new { name = "SourFace" });
         var id = (await Tool(ann, "start_session", new { project = "SourFace", message = "Try." }))!["id"]!.GetValue<Guid>();
 
-        // Queued: only stopped first, and then nothing of it runs.
-        Assert.Contains("session_active", await ToolError(ann, "archive_session", new { sessionId = id }));
+        // Queued: stopped at once, and then nothing of it runs.
         var stopped = (await Tool(ann, "stop_session", new { sessionId = id }))!;
         Assert.Equal(("Idle", false), (stopped["status"]!.GetValue<string>(), stopped["stopping"]!.GetValue<bool>()));
         Assert.Contains("not_running", await ToolError(ann, "stop_session", new { sessionId = id }));
 
-        var archived = (await Tool(ann, "archive_session", new { sessionId = id }))!;
-        Assert.NotNull(archived["archivedAt"]);
-        Assert.Empty((await Tool(ann, "list_sessions"))!.AsArray());
-        Assert.Equal(id, Assert.Single((await Tool(ann, "list_sessions", new { archived = true }))!.AsArray())!["id"]!.GetValue<Guid>());
+        var tools = (await RpcResult(await McpPost(ann, "tools/list")))["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>()).ToList();
+        Assert.DoesNotContain("archive_session", tools);
+        Assert.DoesNotContain("restore_session", tools);
+        Assert.Equal(id, Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!["id"]!.GetValue<Guid>());
+    }
 
-        Assert.Null((await Tool(ann, "restore_session", new { sessionId = id }))!["archivedAt"]);
-        await Tool(ann, "archive_session", new { sessionId = id });
-        // A new message brings it back, to work on.
+    [Fact]
+    public async Task A_session_archived_before_archiving_went_is_listed_like_any_other_and_loses_nothing()
+    {
+        var ann = await Connect(await Join("ann@example.com"));
+        await Tool(ann, "create_project", new { name = "SourFace" });
+        var id = (await Tool(ann, "start_session", new { project = "SourFace", message = "Old." }))!["id"]!.GetValue<Guid>();
+        await Tool(ann, "stop_session", new { sessionId = id });
+
+        var archivedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ForemanDbContext>();
+            (await db.AgentSessions.SingleAsync(s => s.Id == id)).ArchivedAt = archivedAt;
+            await db.SaveChangesAsync();
+        }
+
+        var listed = Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!;
+        Assert.Equal(id, listed["id"]!.GetValue<Guid>());
+        Assert.Null(listed["archivedAt"]);
+        Assert.Equal(id, (await Tool(ann, "get_session", new { sessionId = id }))!["session"]!["id"]!.GetValue<Guid>());
+
+        // The old data stays in the database; a new message works on the session as on any other.
         await Tool(ann, "send_message", new { sessionId = id, text = "Go on." });
-        var back = Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!;
-        Assert.Equal(("Queued", true), (back["status"]!.GetValue<string>(), back["archivedAt"] is null));
+        Assert.Equal("Queued", Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!["status"]!.GetValue<string>());
+        using var check = _factory.Services.CreateScope();
+        Assert.Equal(archivedAt, (await check.ServiceProvider.GetRequiredService<ForemanDbContext>().AgentSessions.SingleAsync(s => s.Id == id)).ArchivedAt);
     }
 
     [Fact]
