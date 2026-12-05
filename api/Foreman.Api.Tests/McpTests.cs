@@ -10,7 +10,9 @@ using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Foreman.Api.Data;
+using Foreman.Api.Endpoints;
 using Foreman.Api.Mcp;
+using Foreman.Api.Workspace;
 using Foreman.Api.Workers;
 
 namespace Foreman.Api.Tests;
@@ -29,10 +31,27 @@ public class McpTests : IDisposable
 
     private const string RedirectUri = "http://127.0.0.1:33418/callback";
 
-    private readonly ForemanApiFactory _factory = new();
+    private readonly FakeFetcher _fetcher = new();
+    private readonly ForemanApiFactory _factory;
     private readonly HttpClient _client;
 
-    public McpTests() => _client = _factory.CreateClient();
+    public McpTests()
+    {
+        _factory = new ForemanApiFactory(services: s => s.AddSingleton<IAttachmentFetcher>(_fetcher));
+        _client = _factory.CreateClient();
+    }
+
+    /// <summary>The internet, as far as the tests go: whatever URL is asked for, these bytes.</summary>
+    private sealed class FakeFetcher : IAttachmentFetcher
+    {
+        public List<string> Asked { get; } = [];
+
+        public Task<FetchedFile> Fetch(string url, CancellationToken ct)
+        {
+            Asked.Add(url);
+            return Task.FromResult(new FetchedFile(new Uri(url).Segments[^1], "application/octet-stream", AttachmentTests.Png));
+        }
+    }
 
     public void Dispose() => _factory.Dispose();
 
@@ -218,6 +237,84 @@ public class McpTests : IDisposable
         Assert.Equal("laptop", renamed["name"]!.GetValue<string>());
         await Tool(token, "remove_worker", new { worker = "laptop" });
         Assert.Empty((await Tool(token, "list_workers"))!.AsArray());
+    }
+
+    /// <summary>The daemon's poll, as the endpoint makes it: capacity and the sessions it runs; returns the sessions it took up.</summary>
+    private async Task<List<Guid>> Poll(Guid workerId, int capacity, params Guid[] running)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var result = await scope.ServiceProvider.GetRequiredService<Foreman.Api.Workers.WorkerService>().Poll(workerId, capacity, running, default);
+        return result.Jobs.Select(j => j.SessionId).ToList();
+    }
+
+    [Fact]
+    public async Task An_ai_sees_why_a_session_stays_queued()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        var workerId = await AddWorker(p, "dev-01");
+        await Tool(token, "create_project", new { name = "SourFace" });
+        var ids = new List<Guid>();
+        foreach (var title in new[] { "one", "two", "three" })
+        {
+            ids.Add((await Tool(token, "start_session", new { project = "SourFace", message = "Go.", title }))!["id"]!.GetValue<Guid>());
+            _factory.Clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        // Before its daemon polled, Foreman does not know its slots.
+        var queued = (await Tool(token, "queue_status"))!["queued"]!.AsArray();
+        Assert.Equal(3, queued.Count);
+        Assert.All(queued, q => Assert.Equal("no_slot_report", q!["reason"]!.GetValue<string>()));
+
+        // Two slots, two taken up: the third waits, first in line.
+        Assert.Equal(ids[..2], await Poll(workerId, 2));
+        var status = (await Tool(token, "queue_status", new { worker = "dev-01" }))!;
+        var worker = Assert.Single(status["workers"]!.AsArray())!;
+        Assert.Equal((2, 2, 0), (worker["slots"]!["capacity"]!.GetValue<int>(), worker["slots"]!["running"]!.GetValue<int>(), worker["slots"]!["free"]!.GetValue<int>()));
+        Assert.Equal(ids[..2], worker["slots"]!["runningSessions"]!.AsArray().Select(i => i!.GetValue<Guid>()));
+        Assert.Equal(1, worker["waiting"]!.GetValue<int>());
+        Assert.Equal(2, worker["events"]!.AsArray().Count(e => e!["text"]!.GetValue<string>().StartsWith("Took")));
+        var third = Assert.Single(status["queued"]!.AsArray())!;
+        Assert.Equal((ids[2], "worker_full", 1, workerId), (third["sessionId"]!.GetValue<Guid>(), third["reason"]!.GetValue<string>(),
+            third["position"]!.GetValue<int>(), third["workerId"]!.GetValue<Guid>()));
+        Assert.Contains("All 2 slot(s) of dev-01 are in use", third["detail"]!.GetValue<string>());
+
+        var detail = (await Tool(token, "get_worker", new { worker = "dev-01" }))!;
+        Assert.Equal((2, 0), (detail["slots"]!["capacity"]!.GetValue<int>(), detail["slots"]!["free"]!.GetValue<int>()));
+
+        // A fourth, then a message to the third: that puts the third at the back.
+        _factory.Clock.Advance(TimeSpan.FromSeconds(1));
+        var fourth = (await Tool(token, "start_session", new { project = "SourFace", message = "Go.", title = "four" }))!["id"]!.GetValue<Guid>();
+        _factory.Clock.Advance(TimeSpan.FromSeconds(1));
+        await Tool(token, "send_message", new { sessionId = ids[2], text = "Still there?" });
+        var line = (await Tool(token, "queue_status"))!["queued"]!.AsArray()
+            .ToDictionary(q => q!["sessionId"]!.GetValue<Guid>(), q => q!["position"]!.GetValue<int>());
+        Assert.Equal((1, 2), (line[fourth], line[ids[2]]));
+
+        // The daemon no longer runs the second session (it restarted): queued again, and taken up with the fourth.
+        Assert.Equal([ids[1], fourth], await Poll(workerId, 3, ids[0]));
+        // Then it asks for more than Foreman allows, with a slot free: the first in line is next.
+        _factory.Services.GetRequiredService<Foreman.Api.Workers.WorkerSlots>().Polled(workerId, 20, 8, [ids[0], fourth]);
+        status = (await Tool(token, "queue_status"))!;
+        Assert.Equal((8, 20), (status["workers"]![0]!["slots"]!["capacity"]!.GetValue<int>(), status["workers"]![0]!["slots"]!["requestedCapacity"]!.GetValue<int>()));
+        Assert.Equal("next_up", Assert.Single(status["queued"]!.AsArray())!["reason"]!.GetValue<string>());
+        var events = status["workers"]![0]!["events"]!.AsArray();
+        Assert.Contains(events, e => e!["sessionId"]?.GetValue<Guid>() == ids[1] && e["text"]!.GetValue<string>().StartsWith("Queued this session again"));
+        Assert.Contains(events, e => e!["sessionId"]?.GetValue<Guid>() == ids[1] && e["text"]!.GetValue<string>().StartsWith("Slot free"));
+
+        // A daemon that stopped polling, then a worker gone quiet.
+        _factory.Clock.Advance(Foreman.Api.Workers.WorkerProcesses.Stale + TimeSpan.FromSeconds(1));
+        Assert.All((await Tool(token, "queue_status"))!["queued"]!.AsArray(), q => Assert.Equal("no_slot_report", q!["reason"]!.GetValue<string>()));
+        Assert.True((await Tool(token, "queue_status"))!["workers"]![0]!["slots"]!["stale"]!.GetValue<bool>());
+        _factory.Clock.Advance(Foreman.Api.Workspace.WorkspaceService.OnlineWindow);
+        Assert.All((await Tool(token, "queue_status"))!["queued"]!.AsArray(), q => Assert.Equal("worker_offline", q!["reason"]!.GetValue<string>()));
+
+        // Someone else sees neither the worker nor the sessions.
+        var bobs = await Connect(await Join("bob@example.com"));
+        var theirs = (await Tool(bobs, "queue_status"))!;
+        Assert.Empty(theirs["workers"]!.AsArray());
+        Assert.Empty(theirs["queued"]!.AsArray());
+        Assert.Contains("worker_not_found", await ToolError(bobs, "queue_status", new { worker = "dev-01" }));
     }
 
     [Fact]
@@ -627,5 +724,259 @@ public class McpTests : IDisposable
         _factory.Clock.Advance(TimeSpan.FromDays(91));
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await McpPost(token, "ping")).StatusCode);
+    }
+
+    /* ----------------------------- attachments ----------------------------- */
+
+    [Fact]
+    public async Task Starting_and_sending_tell_chatgpt_where_its_files_go()
+    {
+        var token = await Connect(await Join("ann@example.com"));
+        var tools = (await RpcResult(await McpPost(token, "tools/list")))["tools"]!.AsArray();
+        foreach (var name in new[] { "start_session", "send_message" })
+        {
+            var tool = tools.Single(t => t!["name"]!.GetValue<string>() == name)!;
+            Assert.Equal(["files"], tool["_meta"]!["openai/fileParams"]!.AsArray().Select(f => f!.GetValue<string>()));
+            var file = tool["inputSchema"]!["properties"]!["files"]!["items"]!;
+            // ChatGPT wants all four declared, the first two required.
+            foreach (var property in new[] { "download_url", "file_id", "mime_type", "file_name" })
+                Assert.NotNull(file["properties"]![property]);
+            var required = file["required"]!.AsArray().Select(r => r!.GetValue<string>()).ToList();
+            Assert.Contains("download_url", required);
+            Assert.Contains("file_id", required);
+            Assert.NotNull(tool["inputSchema"]!["properties"]!["attachments"]);
+        }
+    }
+
+    [Fact]
+    public async Task An_ai_sends_files_by_chatgpt_file_url_and_inline_and_reads_them_back()
+    {
+        var ann = await Join("ann@example.com");
+        var token = await Connect(ann);
+        await Tool(token, "create_project", new { name = "SourFace" });
+
+        const string chatGptUrl = "https://files.oaiusercontent.com/file-abc?se=2026&sig=secret";
+        var session = (await Tool(token, "start_session", new
+        {
+            project = "SourFace",
+            message = "Fix the layout in the screenshot; the log has the error.",
+            files = new[] { new { download_url = chatGptUrl, file_id = "file-abc", mime_type = "image/png", file_name = "layout.png" } },
+            attachments = new object[] { new { name = "error.log", contentBase64 = Convert.ToBase64String("TypeError: x is undefined"u8.ToArray()) } },
+        }))!;
+        Assert.Equal([chatGptUrl], _fetcher.Asked);
+
+        var sessionId = session["id"]!.GetValue<Guid>();
+        var message = Assert.Single((await Tool(token, "get_session", new { sessionId }))!["messages"]!.AsArray())!;
+        var files = message["attachments"]!.AsArray();
+        Assert.Equal(["layout.png", "error.log"], files.Select(f => f!["name"]!.GetValue<string>()));
+        Assert.True(files[0]!["image"]!.GetValue<bool>());
+
+        // An image comes back as an image the AI can look at; text as text.
+        var image = (await RpcResult(await McpPost(token, "tools/call",
+            new { name = "read_attachment", arguments = new { attachmentId = files[0]!["id"]!.GetValue<Guid>() } })))["content"]!.AsArray();
+        Assert.Equal("image", image[1]!["type"]!.GetValue<string>());
+        Assert.Equal(Convert.ToBase64String(AttachmentTests.Png), image[1]!["data"]!.GetValue<string>());
+        Assert.Equal("image/png", image[1]!["mimeType"]!.GetValue<string>());
+        var text = (await RpcResult(await McpPost(token, "tools/call",
+            new { name = "read_attachment", arguments = new { attachmentId = files[1]!["id"]!.GetValue<Guid>() } })))["content"]!.AsArray();
+        Assert.Equal("TypeError: x is undefined", text[1]!["text"]!.GetValue<string>());
+
+        // A follow-up with a file by URL.
+        var sent = (await Tool(token, "send_message", new { sessionId, text = "And this one.", attachments = new[] { new { url = "https://example.com/b.png" } } }))!;
+        Assert.Equal("b.png", Assert.Single(sent["attachments"]!.AsArray())!["name"]!.GetValue<string>());
+
+        // Someone else's AI reads none of it.
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("attachment_not_found", await ToolError(bobs, "read_attachment", new { attachmentId = files[0]!["id"]!.GetValue<Guid>() }));
+    }
+
+    [Fact]
+    public async Task An_ai_cannot_hand_foreman_a_path_of_its_own_and_is_told_what_works()
+    {
+        var token = await Connect(await Join("ann@example.com"));
+        await Tool(token, "create_project", new { name = "SourFace" });
+
+        var local = await ToolError(token, "start_session", new { project = "SourFace", message = "x", attachments = new[] { new { url = "/mnt/data/screenshot.png" } } });
+        Assert.Contains("local_path_not_supported", local);
+        Assert.Contains("upload_link", local);
+        Assert.Contains("local_path_not_supported", await ToolError(token, "start_session",
+            new { project = "SourFace", message = "x", files = new[] { new { download_url = @"C:\Users\ann\a.png", file_id = "f" } } }));
+        Assert.Contains("attachment_invalid", await ToolError(token, "start_session",
+            new { project = "SourFace", message = "x", attachments = new[] { new { url = "https://example.com/a.png", contentBase64 = "AAAA", name = "a" } } }));
+        Assert.Contains("attachment_invalid", await ToolError(token, "start_session",
+            new { project = "SourFace", message = "x", attachments = new[] { new { name = "a.txt", contentBase64 = "not base64!" } } }));
+        Assert.Contains("attachment_not_found", await ToolError(token, "start_session",
+            new { project = "SourFace", message = "x", attachments = new[] { new { attachmentId = Guid.NewGuid() } } }));
+        Assert.Empty(_fetcher.Asked);
+        Assert.Empty((await Tool(token, "list_sessions"))!.AsArray());
+    }
+
+    private Task<HttpResponseMessage> Daemon(HttpMethod method, string path, string token, object? json = null)
+    {
+        var request = new HttpRequestMessage(method, path) { Content = json is null ? null : JsonContent.Create(json) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return _client.SendAsync(request);
+    }
+
+    /// <summary>A worker paired as the daemon does it, with its own token.</summary>
+    private async Task<string> Pair(Participant p)
+    {
+        var start = (await (await _client.PostAsJsonAsync("/api/worker/pair", new { name = "dev-01" })).Content.ReadFromJsonAsync<JsonObject>())!;
+        var allow = await _client.SendAsync(_factory.Request(HttpMethod.Post, $"/api/workers/pairing/{start["userCode"]!.GetValue<string>()}/allow", p.Cookie, json: new { }));
+        Assert.Equal(HttpStatusCode.NoContent, allow.StatusCode);
+        var paired = await _client.PostAsJsonAsync("/api/worker/pair/token", new { deviceCode = start["deviceCode"]!.GetValue<string>() });
+        return (await paired.Content.ReadFromJsonAsync<JsonObject>())!["token"]!.GetValue<string>();
+    }
+
+    [Fact]
+    public async Task Chatgpt_imports_a_generated_image_sends_it_and_finds_it_on_the_worker()
+    {
+        var ann = await Join("ann@example.com");
+        var token = await Connect(ann);
+        var worker = await Pair(ann);
+        await Tool(token, "create_project", new { name = "AssetFurnace" });
+        var tools = (await RpcResult(await McpPost(token, "tools/list")))["tools"]!.AsArray();
+        var importTool = tools.Single(t => t!["name"]!.GetValue<string>() == "import_file")!;
+        Assert.Equal(["files"], importTool["_meta"]!["openai/fileParams"]!.AsArray().Select(f => f!.GetValue<string>()));
+
+        // ChatGPT hands its image over as a file: Foreman downloads it once and keeps it, unsent.
+        const string chatGptUrl = "https://files.oaiusercontent.com/file-gen?sig=secret";
+        var imported = (await Tool(token, "import_file", new
+        {
+            project = "AssetFurnace",
+            files = new[] { new { download_url = chatGptUrl, file_id = "file-gen", mime_type = "image/png", file_name = "sprite.png" } },
+            attachments = new[] { new { name = "sprite.png", contentBase64 = Convert.ToBase64String(AttachmentTests.Png) } },
+        }))!.AsArray();
+        Assert.Equal([chatGptUrl], _fetcher.Asked);
+        Assert.Equal(["sprite.png", "sprite.png"], imported.Select(f => f!["name"]!.GetValue<string>()));
+        Assert.True(imported[0]!["image"]!.GetValue<bool>());
+        var ids = imported.Select(f => f!["id"]!.GetValue<Guid>()).ToArray();
+
+        // The AI looks at what it imported before sending; nobody else sees an unsent import.
+        var shown = (await RpcResult(await McpPost(token, "tools/call", new { name = "read_attachment", arguments = new { attachmentId = ids[0] } })))["content"]!.AsArray();
+        Assert.Equal("image", shown[1]!["type"]!.GetValue<string>());
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("attachment_not_found", await ToolError(bobs, "read_attachment", new { attachmentId = ids[0] }));
+
+        var session = (await Tool(token, "start_session", new
+        {
+            project = "AssetFurnace",
+            message = "Put the sprites in the asset folder.",
+            attachments = ids.Select(id => new { attachmentId = id }).ToArray(),
+        }))!;
+        var sessionId = session["id"]!.GetValue<Guid>();
+
+        // Before a worker has the session: where in its folder, not yet where on the machine.
+        var before = (await Tool(token, "list_attachments", new { sessionId }))!.AsArray();
+        Assert.Equal(2, before.Count);
+        Assert.Null(before[0]!["workerPath"]);
+        Assert.False(before[0]!["handledByAgent"]!.GetValue<bool>());
+
+        // The worker takes the session up, says where its folder is, and downloads both files.
+        var poll = (await (await Daemon(HttpMethod.Post, "/api/worker/poll", worker, new { capacity = 1, features = new[] { "attachments" } }))
+            .Content.ReadFromJsonAsync<JsonObject>())!;
+        var message = poll["jobs"]![0]!["messages"]![0]!;
+        var messageId = message["id"]!.GetValue<long>();
+        var jobFiles = message["attachments"]!.AsArray();
+        Assert.Equal(ids, jobFiles.Select(f => f!["id"]!.GetValue<Guid>()));
+        Assert.Equal(HttpStatusCode.OK, (await Daemon(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/checkout", worker,
+            new { path = @"C:\work\AssetFurnace\s1\", branch = "foreman/s1" })).StatusCode);
+        foreach (var f in jobFiles)
+        {
+            var download = await Daemon(HttpMethod.Get, $"/api/worker/attachments/{f!["id"]!.GetValue<Guid>()}", worker);
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+            Assert.Equal(f["sha256"]!.GetValue<string>(), Convert.ToHexStringLower(SHA256.HashData(await download.Content.ReadAsByteArrayAsync())));
+        }
+        await Daemon(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/finish", worker, new { handledThrough = messageId, failed = false });
+
+        // Where they are on the worker, named as the daemon names them.
+        var listed = (await Tool(token, "list_attachments", new { sessionId }))!.AsArray();
+        Assert.Equal(
+            [$".attachments/{messageId}/sprite.png", $".attachments/{messageId}/sprite (2).png"],
+            listed.Select(f => f!["relativePath"]!.GetValue<string>()));
+        Assert.Equal(
+            [$@"C:\work\AssetFurnace\s1\.attachments\{messageId}\sprite.png", $@"C:\work\AssetFurnace\s1\.attachments\{messageId}\sprite (2).png"],
+            listed.Select(f => f!["workerPath"]!.GetValue<string>()));
+        Assert.All(listed, f => Assert.True(f!["handledByAgent"]!.GetValue<bool>()));
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(AttachmentTests.Png)), listed[0]!["sha256"]!.GetValue<string>());
+
+        // Someone outside the project sees nothing of it.
+        Assert.Contains("session_not_found", await ToolError(bobs, "list_attachments", new { sessionId }));
+    }
+
+    [Fact]
+    public async Task Import_refuses_a_sandbox_path_and_says_how_a_generated_image_gets_through()
+    {
+        var token = await Connect(await Join("ann@example.com"));
+        await Tool(token, "create_project", new { name = "AssetFurnace" });
+
+        var error = await ToolError(token, "import_file",
+            new { project = "AssetFurnace", files = new[] { new { download_url = "/mnt/data/sprite.png", file_id = "file-gen" } } });
+        Assert.Contains("local_path_not_supported", error);
+        Assert.Contains("attach it to the chat", error);
+        Assert.Contains("attachment_invalid", await ToolError(token, "import_file", new { project = "AssetFurnace" }));
+        Assert.Contains("attachment_invalid", await ToolError(token, "import_file",
+            new { project = "AssetFurnace", attachments = new[] { new { attachmentId = Guid.NewGuid() } } }));
+        Assert.Contains("project_not_found", await ToolError(await Connect(await Join("bob@example.com")), "import_file",
+            new { project = "AssetFurnace", attachments = new[] { new { name = "a.txt", contentBase64 = "YQ==" } } }));
+        Assert.Empty(_fetcher.Asked);
+    }
+
+    [Fact]
+    public async Task An_ai_with_a_shell_uploads_through_a_link_and_sends_the_id()
+    {
+        var ann = await Join("ann@example.com");
+        var token = await Connect(ann);
+        await Tool(token, "create_project", new { name = "SourFace" });
+        var session = (await Tool(token, "start_session", new { project = "SourFace", message = "Start." }))!;
+
+        var link = (await Tool(token, "upload_link", new { project = "SourFace" }))!;
+        var url = new Uri(link["url"]!.GetValue<string>());
+        Assert.StartsWith($"{ForemanApiFactory.Origin}/api/attachments/upload/", url.ToString());
+        Assert.Contains("curl -F", link["howTo"]!.GetValue<string>());
+
+        // As curl -F sends it: no cookie, no CSRF header, no token besides the link.
+        var form = new MultipartFormDataContent { { new ByteArrayContent(AttachmentTests.Png), "file", "screen.png" } };
+        var upload = await _client.PostAsync(url.PathAndQuery, form);
+        Assert.Equal(HttpStatusCode.OK, upload.StatusCode);
+        var attachmentId = (await upload.Content.ReadFromJsonAsync<JsonObject>())!["id"]!.GetValue<Guid>();
+        // The raw body works too.
+        var raw = await _client.PostAsync(url.PathAndQuery + "?name=notes.txt", new StringContent("notes"));
+        Assert.Equal(HttpStatusCode.OK, raw.StatusCode);
+
+        var sent = (await Tool(token, "send_message", new { sessionId = session["id"]!.GetValue<Guid>(), text = "", attachments = new[] { new { attachmentId } } }))!;
+        Assert.Equal("screen.png", Assert.Single(sent["attachments"]!.AsArray())!["name"]!.GetValue<string>());
+
+        // A forged or altered link gets nowhere, and a link expires.
+        var tampered = url.PathAndQuery[..^2] + (url.PathAndQuery[^2] == 'A' ? "B" : "A") + url.PathAndQuery[^1];
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsync(tampered, new StringContent("x"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsync("/api/attachments/upload/nonsense", new StringContent("x"))).StatusCode);
+        _factory.Clock.Advance(UploadLinks.Lifetime + TimeSpan.FromMinutes(1));
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsync(url.PathAndQuery, new StringContent("x"))).StatusCode);
+    }
+
+    [Fact]
+    public async Task An_ai_sets_up_the_projects_environment_and_has_it_run_another_ref()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        await AddWorker(p, "dev-01");
+        await Tool(token, "create_project", new { name = "SourFace" });
+        await Tool(token, "add_repository", new { project = "SourFace", url = "https://example.com/me/app.git" });
+
+        var empty = (await Tool(token, "get_environment", new { project = "SourFace" }))!;
+        Assert.Equal("None", empty["status"]!.GetValue<string>());
+        Assert.Contains("environment_has_no_worker", await ToolError(token, "run_in_environment", new { project = "SourFace", @ref = "main" }));
+
+        await Tool(token, "set_environment_worker", new { project = "SourFace", worker = "dev-01" });
+        var set = (await Tool(token, "set_environment_process", new { project = "SourFace", name = "app", command = "npm run dev" }))!;
+        Assert.Equal("app", Assert.Single(set["processes"]!.AsArray())!["name"]!.GetValue<string>());
+        var ran = (await Tool(token, "run_in_environment", new { project = "SourFace", @ref = "feature/login" }))!;
+        Assert.Equal("feature/login", Assert.Single(ran["repositories"]!.AsArray())!["ref"]!.GetValue<string>());
+        Assert.True(ran["generation"]!.GetValue<int>() > set["generation"]!.GetValue<int>());
+
+        var removed = (await Tool(token, "remove_environment_process", new { project = "SourFace", process = "APP" }))!;
+        Assert.Empty(removed["processes"]!.AsArray());
+        Assert.Contains("process_not_found", await ToolError(token, "remove_environment_process", new { project = "SourFace", process = "app" }));
     }
 }

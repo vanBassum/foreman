@@ -27,6 +27,9 @@ builder.Services.AddForemanRateLimiting();
 builder.Services.AddForemanAuth(config, builder.Environment);
 builder.Services.AddForemanMcp(config);
 builder.Services.AddScoped<WorkspaceService>();
+builder.Services.AddSingleton<UploadLinks>();
+builder.Services.AddSingleton<IAttachmentFetcher, SafeHttpFetcher>();
+builder.Services.AddScoped<EnvironmentStore>();
 builder.Services.AddForemanWorkers();
 builder.Services.AddForemanForwarding(config);
 builder.Services.ConfigureHttpJsonOptions(o =>
@@ -69,6 +72,7 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok" })).AllowAnonymou
 app.MapAuthEndpoints();
 app.MapUserEndpoints();
 app.MapWorkspaceEndpoints();
+app.MapAttachmentEndpoints();
 app.MapWorkerEndpoints();
 app.MapForwardingEndpoints();
 app.MapForemanMcp();

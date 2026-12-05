@@ -103,7 +103,14 @@ public sealed record SessionUsageDto(
     long CacheWriteTokens,
     int? PeakContextTokens);
 
-public sealed record MessageDto(long Id, ActorDto Author, string Text, IReadOnlyList<string> Steps, DateTime CreatedAt);
+/// <param name="Attachments">The files that went with it; left out when none did.</param>
+public sealed record MessageDto(
+    long Id,
+    ActorDto Author,
+    string Text,
+    IReadOnlyList<string> Steps,
+    DateTime CreatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<AttachmentDto>? Attachments = null);
 
 public sealed record SessionDetailDto(SessionDto Session, IReadOnlyList<MessageDto> Messages);
 
@@ -113,7 +120,8 @@ public sealed record WorkspaceDto(
     IReadOnlyList<CheckoutDto> Checkouts,
     IReadOnlyList<SessionDto> Sessions,
     IReadOnlyList<ProcessDto> Processes,
-    IReadOnlyList<GoalDto> Goals);
+    IReadOnlyList<GoalDto> Goals,
+    IReadOnlyList<EnvironmentDto> Environments);
 
 /// <summary>
 /// A request the workspace refuses. <see cref="Code"/> is the machine code the
@@ -171,7 +179,9 @@ public sealed partial class WorkspaceService(
     WorkerProcesses processes,
     WorkerUsage usage,
     Forwarding.Forwarding forwarding,
-    SessionStops stops)
+    SessionStops stops,
+    EnvironmentStore environments,
+    WorkerSlots slots)
 {
     /// <summary>A worker counts as online this long after its last sign of life.</summary>
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(60);
@@ -230,7 +240,8 @@ public sealed partial class WorkspaceService(
         var checkouts = await ListCheckouts(acting, null, ct);
         var sessions = await ListSessions(acting, null, null, ct, archived: null);
         var processes = await ListProcesses(acting, null, null, null, ct);
-        return new WorkspaceDto(projects, workers, checkouts, sessions, processes, await ListGoals(acting, null, null, null, ct));
+        return new WorkspaceDto(projects, workers, checkouts, sessions, processes, await ListGoals(acting, null, null, null, ct),
+            await environments.Dtos(projects.Select(p => p.Id).ToList(), ct));
     }
 
     /// <summary>The user's workers first, then others' they see through a shared project.</summary>
@@ -335,12 +346,20 @@ public sealed partial class WorkspaceService(
         (await ListProcesses(acting, null, null, null, ct)).FirstOrDefault(p => p.Id == processId)
         ?? throw WorkspaceException.NotFound("process");
 
-    /// <summary>Asks a worker's daemon to stop, restart or remove one of its processes (at its next poll).</summary>
+    /// <summary>
+    /// Asks a worker's daemon to stop, restart or remove one of its processes (at
+    /// its next poll). Removing one of a project's environment takes it out of
+    /// the environment too; stopping or restarting it lasts until the
+    /// environment's next change.
+    /// </summary>
     public async Task AskProcess(Acting acting, Guid workerId, Guid processId, string? action, CancellationToken ct)
     {
-        if (!(await ListProcesses(acting, null, null, workerId, ct)).Any(p => p.Id == processId))
-            throw WorkspaceException.NotFound("process");
+        var process = (await ListProcesses(acting, null, null, workerId, ct)).FirstOrDefault(p => p.Id == processId)
+            ?? throw WorkspaceException.NotFound("process");
         if (action is null || !WorkerProcesses.Actions.Contains(action)) throw WorkspaceException.Invalid("action_invalid");
+        if (action == "remove" && process.SessionId is null
+            && await environments.RemoveProcess(process.ProjectId, null, process.Name, ct))
+            return;
         processes.Ask(workerId, processId, action);
     }
 
@@ -407,7 +426,8 @@ public sealed partial class WorkspaceService(
         if (after is { } a) query = query.Where(m => m.Id > a);
         var messages = await query.OrderBy(m => m.Id).Take(MessagesPageSize).ToListAsync(ct);
         var names = await UserNames(messages.Where(m => m.AuthorUserId != null).Select(m => m.AuthorUserId!.Value), ct);
-        return messages.Select(m => ToDto(m, names)).ToList();
+        var attachments = await AttachmentsOf(messages.Where(m => m.AuthorKind != ActorKind.Agent).Select(m => m.Id).ToList(), ct);
+        return messages.Select(m => ToDto(m, names, attachments.GetValueOrDefault(m.Id))).ToList();
     }
 
     /* ------------------------------- projects ------------------------------- */
@@ -663,6 +683,8 @@ public sealed partial class WorkspaceService(
         forwarding.Revoke(worker.Id);
         processes.Forget(worker.Id);
         usage.Forget(worker.Id);
+        environments.Forget(worker.Id);
+        slots.Forget(worker.Id);
     }
 
     /// <summary>
@@ -699,8 +721,10 @@ public sealed partial class WorkspaceService(
     /// </summary>
     /// <param name="workerId">The worker that must do it; null for whichever comes first of the user's own and those lent to the project.</param>
     /// <param name="goalId">A goal of the project the session works towards; null for none.</param>
+    /// <param name="attachmentIds">The user's uploads to this project that go with the message; with any, the text may be empty.</param>
     public async Task<SessionDto> StartSession(Acting acting, Guid projectId, Guid? workerId, string? title, string? message, CancellationToken ct,
-        Guid? goalId = null, string? model = null, int? contextLimit = null, string? effort = null)
+        Guid? goalId = null, string? model = null, int? contextLimit = null, string? effort = null,
+        IReadOnlyCollection<Guid>? attachmentIds = null)
     {
         var chosenModel = AgentModels.ParseModel(model);
         var chosenLimit = AgentModels.ParseContextLimit(contextLimit);
@@ -714,14 +738,15 @@ public sealed partial class WorkspaceService(
         if (goalId is { } g && !await db.Goals.AnyAsync(x => x.Id == g && x.ProjectId == projectId, ct))
             throw WorkspaceException.NotFound("goal");
 
-        var text = ValidMessage(message);
+        var attachments = await PendingAttachments(acting, projectId, attachmentIds, ct);
+        var text = ValidMessage(message, attachments.Count > 0);
         var now = Now;
         var session = new AgentSession
         {
             Id = Guid.CreateVersion7(),
             ProjectId = projectId,
             WorkerId = workerId,
-            Title = ValidTitle(title) ?? DeriveTitle(text),
+            Title = ValidTitle(title) ?? DeriveTitle(text.Length > 0 ? text : attachments[0].Name),
             Status = AgentSessionStatus.Queued,
             StartedByUserId = acting.UserId,
             StartedByClient = acting.Client,
@@ -733,7 +758,9 @@ public sealed partial class WorkspaceService(
             ContextLimit = chosenLimit,
             Effort = chosenEffort,
         };
-        session.Messages.Add(NewMessage(acting, text, now));
+        var first = NewMessage(acting, text, now);
+        session.Messages.Add(first);
+        Attach(attachments, session.Id, first);
         db.AgentSessions.Add(session);
         await db.SaveChangesAsync(ct);
         return await GetSession(acting, session.Id, ct);
@@ -789,12 +816,19 @@ public sealed partial class WorkspaceService(
                 break;
             case AgentSessionStatus.Queued or AgentSessionStatus.Waiting:
                 var last = await db.SessionMessages.Where(m => m.SessionId == sessionId).MaxAsync(m => (long?)m.Id, ct) ?? 0;
-                session.HandledThroughMessageId = Math.Max(session.HandledThroughMessageId, last);
-                session.Status = AgentSessionStatus.Idle;
-                session.WaitKind = null;
-                session.WaitText = null;
-                session.UpdatedAt = Now;
-                await db.SaveChangesAsync(ct);
+                var was = session.Status;
+                // Conditional, so a worker that takes the session at this moment never runs what was stopped:
+                // either the stop wins, or the session is running and the worker is asked to stop it.
+                var stopped = await db.AgentSessions
+                    .Where(s => s.Id == sessionId && s.Status == was)
+                    .ExecuteUpdateAsync(u => u
+                        .SetProperty(s => s.HandledThroughMessageId, Math.Max(session.HandledThroughMessageId, last))
+                        .SetProperty(s => s.Status, AgentSessionStatus.Idle)
+                        .SetProperty(s => s.WaitKind, (WaitKind?)null)
+                        .SetProperty(s => s.WaitText, (string?)null)
+                        .SetProperty(s => s.UpdatedAt, Now), ct);
+                if (stopped == 0) stops.Ask(session.Id);
+                await db.Entry(session).ReloadAsync(ct);
                 break;
             default:
                 throw WorkspaceException.Conflict("not_running");
@@ -829,11 +863,14 @@ public sealed partial class WorkspaceService(
     /// Adds a message from the person or their AI. A session that had stopped
     /// (idle or failed) is queued again, for a worker to go on with it.
     /// </summary>
-    public async Task<MessageDto> Send(Acting acting, Guid sessionId, string? text, CancellationToken ct)
+    /// <param name="attachmentIds">The user's uploads to the session's project that go with it; with any, the text may be empty.</param>
+    public async Task<MessageDto> Send(Acting acting, Guid sessionId, string? text, CancellationToken ct, IReadOnlyCollection<Guid>? attachmentIds = null)
     {
         var session = await FindSession(acting, sessionId, ct);
-        var message = NewMessage(acting, ValidMessage(text), Now);
+        var attachments = await PendingAttachments(acting, session.ProjectId, attachmentIds, ct);
+        var message = NewMessage(acting, ValidMessage(text, attachments.Count > 0), Now);
         message.SessionId = session.Id;
+        Attach(attachments, session.Id, message);
         db.SessionMessages.Add(message);
         if (session.Status is AgentSessionStatus.Idle or AgentSessionStatus.Failed)
             session.Status = AgentSessionStatus.Queued;
@@ -841,7 +878,7 @@ public sealed partial class WorkspaceService(
         session.ArchivedAt = null;
         session.UpdatedAt = message.CreatedAt;
         await db.SaveChangesAsync(ct);
-        return ToDto(message, await UserNames([acting.UserId], ct));
+        return ToDto(message, await UserNames([acting.UserId], ct), attachments.Count > 0 ? attachments.Select(Attachments.ToDto).ToList() : null);
     }
 
     /// <summary>
@@ -890,10 +927,11 @@ public sealed partial class WorkspaceService(
         CreatedAt = at,
     };
 
-    private static string ValidMessage(string? raw)
+    /// <param name="attached">Files go with it: they may say it all.</param>
+    private static string ValidMessage(string? raw, bool attached = false)
     {
         var text = raw?.Trim() ?? "";
-        if (text.Length == 0) throw WorkspaceException.Invalid("message_required");
+        if (text.Length == 0 && !attached) throw WorkspaceException.Invalid("message_required");
         if (text.Length > SessionMessage.TextMaxLength) throw WorkspaceException.Invalid("message_too_long");
         return text;
     }
@@ -954,12 +992,13 @@ public sealed partial class WorkspaceService(
         s.ArchivedAt,
         s.Status == AgentSessionStatus.Running && stops.Asked(s.Id));
 
-    private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names) => new(
+    private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names, IReadOnlyList<AttachmentDto>? attachments = null) => new(
         m.Id,
         m.AuthorKind == ActorKind.Agent
             ? new ActorDto(ActorKind.Agent, Name: m.AuthorName ?? "Agent")
             : Person(m.AuthorUserId ?? Guid.Empty, m.AuthorKind == ActorKind.Ai ? m.AuthorName ?? "AI" : null, names),
         m.Text,
         m.Steps,
-        m.CreatedAt);
+        m.CreatedAt,
+        attachments is { Count: > 0 } ? attachments : null);
 }

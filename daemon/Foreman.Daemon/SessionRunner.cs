@@ -6,7 +6,8 @@ namespace Foreman.Daemon;
 /// One turn of a session: make sure its folder is there, hand the new messages
 /// to Claude Code, pass on what it says and does, and report the turn over.
 /// </summary>
-public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, AgentToolServer tools, UsageMonitor usage, ILogger<SessionRunner> logger)
+public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, SessionAttachments attachments,
+    AgentToolServer tools, UsageMonitor usage, ILogger<SessionRunner> logger)
 {
     private const int ErrorTailLength = 2000;
 
@@ -32,7 +33,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 return;
             }
 
-            var (failed, error, transcript) = await RunClaude(job, folder, branch, ct, stop);
+            var files = await attachments.Save(job, folder, ct);
+            var (failed, error, transcript) = await RunClaude(job, folder, branch, files, ct, stop);
             var stopped = stop.IsCancellationRequested;
             await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed && !stopped, stopped ? null : error, ct,
                 transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage, stopped);
@@ -53,7 +55,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         }
     }
 
-    private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch, CancellationToken ct,
+    private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch,
+        IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>> files, CancellationToken ct,
         CancellationToken stop)
     {
         var arguments = new List<string>
@@ -71,7 +74,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         if (!string.IsNullOrWhiteSpace(job.Effort)) arguments.AddRange(["--effort", job.Effort]);
         if (job.AgentSessionId is { } resume) arguments.AddRange(["--resume", resume]);
         // The session's long-running processes, through the daemon's own MCP server.
-        using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder, token => folders.PrepareProject(job, token)));
+        using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder));
         arguments.AddRange(["--mcp-config", turnTools.ConfigPath]);
 
         logger.LogInformation("Session {Session}: Claude Code in {Folder}", job.SessionId, folder);
@@ -84,7 +87,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         using var stopped = stop.Register(() => Processes.Kill(process));
 
         // The prompt goes in on stdin: no limit on its length, no quoting.
-        await process.StandardInput.WriteAsync(Prompt(job));
+        await process.StandardInput.WriteAsync(Prompt(job, files));
         process.StandardInput.Close();
 
         var errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -125,13 +128,20 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
     private Task Post(Guid sessionId, AgentMessage message, int? contextTokens, CancellationToken ct) =>
         client.AddMessage(sessionId, message.Text, message.Steps, ct, contextTokens);
 
-    /// <summary>The new messages. One from the owner goes as it is; otherwise each says who wrote it.</summary>
-    internal static string Prompt(Job job)
+    /// <summary>
+    /// The new messages. One from the owner goes as it is; otherwise each says
+    /// who wrote it. Under each, the files that came with it and where they are.
+    /// </summary>
+    internal static string Prompt(Job job, IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>>? files = null)
     {
-        if (job.Messages.Count == 1) return job.Messages[0].Text;
+        string Text(JobMessage message) =>
+            files?.GetValueOrDefault(message.Id) is { Count: > 0 } saved
+                ? $"{message.Text}\n\n{SessionAttachments.Describe(saved)}".TrimStart()
+                : message.Text;
+        if (job.Messages.Count == 1) return Text(job.Messages[0]);
         var prompt = new StringBuilder();
         foreach (var message in job.Messages)
-            prompt.Append(message.From).Append(":\n").Append(message.Text).Append("\n\n");
+            prompt.Append(message.From).Append(":\n").Append(Text(message)).Append("\n\n");
         return prompt.ToString().TrimEnd();
     }
 
@@ -149,10 +159,12 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
             .Append("copy it from another folder of the project next to yours (../main or another session's), or ask the person; never make up secrets.");
         else
             context.Append("The project has no repositories yet: your working folder is empty.");
-        context.Append(" Start dev servers, APIs, tools and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
-            .Append("they belong to the project and keep running after your turn, other sessions of the project see them too, ")
-            .Append("and the person gets a link in Foreman to every localhost address a process prints, to open and test it. ")
-            .Append("They run in the project's folder on the main branch, unless you pass folder \"session\" to try your own branch. ")
+        context.Append(" The project has a development environment: its own folder (../main) where its apps run as processes, for the person to open and test, ")
+            .Append("apart from the sessions. Start dev servers, APIs and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
+            .Append("by default it adds the process to the environment, where it keeps running and starts again after every switch, ")
+            .Append("and the person gets a link in Foreman to every localhost address it prints. ")
+            .Append("To let the person try your work, commit it and call run_in_environment: the environment switches to your branch and restarts its processes, ")
+            .Append("and goes back to what ran before if they fail. Pass folder \"session\" to start_process only for a quick test of your own, apart from the environment. ")
             .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman. ")
             .Append("Each address opens on its own, one port per link, in the person's browser, often on another machine: ")
             .Append("localhost in their browser is not this machine. So a web UI must never call its API at http://localhost:<port>: ")

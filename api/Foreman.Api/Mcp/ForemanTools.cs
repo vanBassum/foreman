@@ -1,9 +1,13 @@
 using System.ComponentModel;
+using System.Text;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
+using Foreman.Api.Endpoints;
 using Foreman.Api.Forwarding;
 using Foreman.Api.Workers;
 using Foreman.Api.Workspace;
@@ -38,12 +42,16 @@ public sealed record AppLinkDto(string Url, int Port, DateTimeOffset ExpiresAt);
 
 public sealed record ProcessOutputDto(Guid Id, string Name, ProcessStatus Status, IReadOnlyList<string> Lines);
 
-/// <summary>A worker with what is on it: working folders, processes, and the sessions not yet done.</summary>
+/// <summary>
+/// A worker with what is on it: working folders, processes, the sessions not
+/// yet done, and its slots (how many sessions it runs at once, and runs now).
+/// </summary>
 public sealed record WorkerDetailDto(
     WorkerDto Worker,
     IReadOnlyList<CheckoutDto> Checkouts,
     IReadOnlyList<ProcessInfoDto> Processes,
-    IReadOnlyList<SessionDto> ActiveSessions);
+    IReadOnlyList<SessionDto> ActiveSessions,
+    WorkerSlotsDto? Slots = null);
 
 /// <summary>
 /// How many sessions may run on a worker at once. <see cref="Limit"/> is what
@@ -61,6 +69,27 @@ public sealed record WorkerLimitDto(
     bool Mine);
 
 /// <summary>
+/// A file for start_session or send_message: exactly one of an upload's id
+/// (from upload_link), a URL Foreman fetches, or the content inline.
+/// </summary>
+public sealed record AttachmentInput(
+    [property: Description("An attachment's id from import_file or an upload through upload_link, not sent yet.")] Guid? AttachmentId = null,
+    [property: Description("An https URL Foreman fetches the file from (public internet only, port 443, at most 20 MB). Never a path on your own machine or sandbox.")] string? Url = null,
+    [property: Description("The file's name, e.g. \"error.log\". With url: instead of the name the server gives. With contentBase64: required.")] string? Name = null,
+    [property: Description("The file's bytes, base64 encoded: for a small file you have the content of (a log, a snippet). At most 5 MB.")] string? ContentBase64 = null,
+    [property: Description("Its media type, e.g. \"text/plain\"; images are recognised by their bytes.")] string? ContentType = null);
+
+/// <summary>
+/// A file the user gave ChatGPT, as ChatGPT passes it to a tool parameter
+/// listed in the tool's _meta "openai/fileParams": a temporary download URL.
+/// </summary>
+public sealed record ChatGptFile(
+    [property: JsonPropertyName("download_url"), JsonRequired] string DownloadUrl,
+    [property: JsonPropertyName("file_id"), JsonRequired] string FileId,
+    [property: JsonPropertyName("mime_type")] string? MimeType = null,
+    [property: JsonPropertyName("file_name")] string? FileName = null);
+
+/// <summary>
 /// The MCP tools on /api/mcp, with the rights of the signed-in user: what the
 /// user can do in the UI, an AI can do here. The orchestration itself stays
 /// with the AI. Pairing a new worker is the exception: it takes the person at
@@ -70,8 +99,11 @@ public sealed record WorkerLimitDto(
 public sealed class ForemanTools(
     IHttpContextAccessor http,
     WorkspaceService workspace,
+    QueueDiagnostics queue,
     IOptions<AuthSettings> auth,
-    Forwarding.Forwarding forwarding)
+    Forwarding.Forwarding forwarding,
+    UploadLinks uploadLinks,
+    IAttachmentFetcher fetcher)
 {
     public const string ServerInstructions =
         "Foreman runs coding-agent sessions in projects, on workers (machines). " +
@@ -89,8 +121,20 @@ public sealed class ForemanTools(
         "Claude Code compacts the conversation when it reaches the limit. " +
         "list_models gives the choices; pick them in start_session (model, effort, contextLimit) or change them for a session's next turn with set_session_model. " +
         "How many sessions run at once on a worker is its limit (get_worker_limit, set_worker_limit); more stay queued until a place frees up. " +
-        "Agents run dev servers as processes: list_processes gives them with links for the user's browser, process_output their output, " +
-        "and app_link a link you can fetch or browse yourself to test an app. " +
+        "A session that stays queued: queue_status says why (a full or offline worker, its place in line). " +
+        "A project has one development environment (get_environment): its own folder on one worker, with each repository on a ref " +
+        "and the project's apps running there as processes. It runs apart from the sessions and needs no agent: " +
+        "run_in_environment has it run a session's branch, another branch or a commit, and the worker switches and restarts the processes itself; " +
+        "if the switch fails, it goes back to what ran before and get_environment says why. " +
+        "set_environment_process and remove_environment_process change which processes it runs, set_environment_worker where. " +
+        "list_processes gives the processes (the environment's, and a session's own test ones) with links for the user's browser, " +
+        "process_output their output, and app_link a link you can fetch or browse yourself to test an app. " +
+        "Files (screenshots, logs, documents) go with start_session and send_message: in ChatGPT, the user's files through 'files'; " +
+        "otherwise 'attachments', by an https URL Foreman fetches, inline base64 for small ones, or an id from upload_link. " +
+        "import_file takes them in ahead (an attachment id to send later, read_attachment to check it). " +
+        "The agent gets them in its session's folder and looks at images itself; list_attachments gives where each is on the worker, " +
+        "read_attachment shows one. " +
+        "Foreman cannot read paths on your machine or in your sandbox. " +
         "The tools act with the rights of the person who connected you, and everything you do shows as done by you on their behalf.\n\n" +
         "Sessions spend the user's Claude subscription, and its limits are easily reached. Every model call of an agent reads its whole conversation again, " +
         "so what a session costs grows with its number of calls times the size of its conversation, and sessions side by side multiply it. " +
@@ -135,7 +179,7 @@ public sealed class ForemanTools(
         }
         catch (WorkspaceException e)
         {
-            throw new McpException(e.Code);
+            throw new McpException(e.Message == e.Code ? e.Code : $"{e.Code}: {e.Message}");
         }
     }
 
@@ -296,7 +340,8 @@ public sealed class ForemanTools(
     public Task<List<WorkerDto>> ListWorkers(CancellationToken ct) => workspace.ListWorkers(Acting, ct);
 
     [McpServerTool(Name = "get_worker", ReadOnly = true),
-     Description("A worker with its working folders, its processes and the sessions on it that are not done.")]
+     Description("A worker with its working folders, its processes, the sessions on it that are not done, " +
+                 "and its slots: how many sessions it runs at once (capacity, as its daemon reported it at its last poll), how many run now, and how many are free.")]
     public Task<WorkerDetailDto> GetWorker(
         [Description("Worker id or name.")] string worker,
         CancellationToken ct = default) =>
@@ -309,7 +354,26 @@ public sealed class ForemanTools(
                 found,
                 await workspace.ListCheckouts(acting, found.Id, ct),
                 (await workspace.ListProcesses(acting, null, null, found.Id, ct)).Select(ToInfo).ToList(),
-                sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed)).ToList());
+                sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed)).ToList(),
+                queue.Slots(found.Id, sessions.Select(s => s.Id).ToHashSet()));
+        });
+
+    [McpServerTool(Name = "queue_status", ReadOnly = true),
+     Description("Why queued sessions wait, without changing anything. Per worker: its slots (capacity: how many sessions its daemon runs at once, " +
+                 "its Foreman:Capacity setting, 2 unless set, at most 8; running and free, as of its last poll every few seconds), " +
+                 "how many queued sessions it may take, and the scheduler's recent events there (sessions taken up, slots freed, sessions queued again). " +
+                 "Per queued session: the worker most likely to take it, its place in line there (1 is next; a worker takes the longest unchanged first, " +
+                 "so a message to a queued session puts it at the back), and the reason it waits: next_up (a slot is free, taken within seconds), " +
+                 "behind_others, worker_full (wait for a running session to end its turn), no_slot_report (the daemon has not polled lately), " +
+                 "worker_offline, or no_worker. The worker's own console log is not sent to Foreman.")]
+    public Task<QueueStatusDto> QueueStatus(
+        [Description("Worker id or name. Leave out for all the user's workers.")] string? worker = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            Guid? workerId = worker is null ? null : (await workspace.ResolveWorker(acting, worker, ct)).Id;
+            return await queue.Status(acting, workerId, ct);
         });
 
     [McpServerTool(Name = "rename_worker", Destructive = false), Description("Gives a worker a new name.")]
@@ -459,25 +523,94 @@ public sealed class ForemanTools(
             await workspace.GetSession(Acting, sessionId, ct),
             await workspace.GetMessages(Acting, sessionId, afterMessageId, ct)));
 
+    private const string AttachmentsText =
+        "Files that go with the message, at most 10 (20 MB each, 50 MB together). Each one of: {\"attachmentId\": an id from upload_link}, " +
+        "{\"url\": \"https://…\", \"name\"?: …} for Foreman to fetch, or {\"name\": …, \"contentBase64\": …} for a small file. " +
+        "Not for files the user gave you in ChatGPT: those go in files.";
+
+    private const string FilesText =
+        "Files the user gave you in this chat (ChatGPT fills this itself): Foreman downloads each, and the agent gets it.";
+
+    /// <summary>The value of _meta "openai/fileParams": the parameters ChatGPT fills with the user's files.</summary>
+    private const string ChatGptFileParams = "[\"files\"]";
+
+    /// <summary>
+    /// Turns what an AI attached into uploads of the project and gives their
+    /// ids: fetched, decoded, or as uploaded through upload_link.
+    /// </summary>
+    private async Task<List<Guid>> Attach(Acting acting, Guid projectId, AttachmentInput[]? attachments, ChatGptFile[]? files, CancellationToken ct)
+    {
+        if ((attachments?.Length ?? 0) + (files?.Length ?? 0) > Attachments.MaxPerMessage)
+            throw WorkspaceException.Invalid("too_many_attachments");
+        var ids = new List<Guid>();
+        // The user's own files from the chat first.
+        foreach (var f in files ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(f.DownloadUrl)) throw WorkspaceException.Invalid("attachment_invalid", "download_url is required");
+            ids.Add((await Import(acting, projectId, f.DownloadUrl, f.FileName, f.MimeType, ct)).Id);
+        }
+        foreach (var a in attachments ?? [])
+        {
+            var given = (a.AttachmentId is not null ? 1 : 0) + (string.IsNullOrWhiteSpace(a.Url) ? 0 : 1) + (string.IsNullOrEmpty(a.ContentBase64) ? 0 : 1);
+            if (given != 1) throw WorkspaceException.Invalid("attachment_invalid", "give exactly one of attachmentId, url or contentBase64");
+            if (a.AttachmentId is { } id) ids.Add(id);
+            else if (!string.IsNullOrWhiteSpace(a.Url)) ids.Add((await Import(acting, projectId, a.Url, a.Name, a.ContentType, ct)).Id);
+            else ids.Add((await Inline(acting, projectId, a, ct)).Id);
+        }
+        return ids;
+    }
+
+    private async Task<AttachmentDto> Import(Acting acting, Guid projectId, string url, string? name, string? contentType, CancellationToken ct)
+    {
+        var trimmed = url.Trim();
+        // "/mnt/data/x.png", "C:\x.png", "file:///…", "sandbox:/…": on the AI's side, out of Foreman's reach.
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || (trimmed.Length > 1 && trimmed[1] == ':' && char.IsAsciiLetter(trimmed[0]))
+            || trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("sandbox:", StringComparison.OrdinalIgnoreCase))
+            throw WorkspaceException.Invalid("local_path_not_supported",
+                "Foreman cannot read files on your machine or in your sandbox; pass an https URL, contentBase64, or upload through upload_link. " +
+                "In ChatGPT, an image you generated reaches Foreman only as a file ChatGPT hands over in files; when it gives a sandbox path instead, " +
+                "ask the user to download the image and attach it to the chat (or upload it in Foreman), then pass it in files");
+        var file = await fetcher.Fetch(trimmed, ct);
+        return await workspace.Upload(acting, projectId, string.IsNullOrWhiteSpace(name) ? file.Name : name, contentType ?? file.ContentType, file.Data, ct);
+    }
+
+    private const int MaxInlineBytes = 5 * 1024 * 1024;
+
+    private async Task<AttachmentDto> Inline(Acting acting, Guid projectId, AttachmentInput a, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(a.Name)) throw WorkspaceException.Invalid("attachment_invalid", "name is required with contentBase64");
+        var base64 = a.ContentBase64!.Trim();
+        if (base64.Length > (MaxInlineBytes + 2) / 3 * 4) throw Attachments.TooLarge();
+        var data = new byte[base64.Length * 3 / 4 + 3];
+        if (!Convert.TryFromBase64String(base64, data, out var length))
+            throw WorkspaceException.Invalid("attachment_invalid", "contentBase64 is not valid base64");
+        return await workspace.Upload(acting, projectId, a.Name, a.ContentType, data[..length], ct);
+    }
+
     [McpServerTool(Name = "start_session", Destructive = false),
+     McpMeta("openai/fileParams", JsonValue = ChatGptFileParams),
      Description("Starts a coding-agent session in a project with a first instruction. It is queued until a worker takes it up. " +
-                 "Start one for each new piece of work, rather than piling work onto a long session: give it what it needs to know, as it knows nothing of other sessions.")]
+                 "Start one for each new piece of work, rather than piling work onto a long session: give it what it needs to know, as it knows nothing of other sessions. " +
+                 "Files (screenshots, logs) go along in files or attachments; the agent gets them in its folder and can look at images.")]
     public Task<SessionDto> StartSession(
         [Description("Project id or name.")] string project,
-        [Description("What the agent should do.")] string message,
+        [Description("What the agent should do. May be empty when files go along.")] string message,
         [Description("A short title. Leave out to use the start of the message.")] string? title = null,
         [Description("Worker id or name that must run it. Leave out for whichever of the user's workers comes first.")] string? worker = null,
         [Description("A goal of the project the session works towards. Leave out for none.")] Guid? goalId = null,
         [Description(ModelParameter + " Leave out for the default.")] string? model = null,
         [Description(ContextLimitParameter + " Leave out for the default.")] int? contextLimit = null,
         [Description(EffortParameter + " Leave out for the default.")] string? effort = null,
+        [Description(AttachmentsText)] AttachmentInput[]? attachments = null,
+        [Description(FilesText)] ChatGptFile[]? files = null,
         CancellationToken ct = default) =>
         Run(async () =>
         {
             var acting = Acting;
             var projectId = await workspace.ResolveProject(acting, project, ct);
             Guid? workerId = worker is null ? null : (await workspace.ResolveWorker(acting, worker, ct)).Id;
-            return await workspace.StartSession(acting, projectId, workerId, title, message, ct, goalId, model, contextLimit, effort);
+            var attached = await Attach(acting, projectId, attachments, files, ct);
+            return await workspace.StartSession(acting, projectId, workerId, title, message, ct, goalId, model, contextLimit, effort, attached);
         });
 
     [McpServerTool(Name = "list_models", ReadOnly = true),
@@ -522,10 +655,114 @@ public sealed class ForemanTools(
         Run(() => workspace.DeleteSession(Acting, sessionId, ct));
 
     [McpServerTool(Name = "send_message", Destructive = false),
+     McpMeta("openai/fileParams", JsonValue = ChatGptFileParams),
      Description("Sends the agent in a session a message: more work, a correction, a follow-up on the same work. An idle or failed session is queued again. " +
-                 "For unrelated work, or when the session's context is more than about half full (contextTokens of contextWindow), start a new session instead.")]
-    public Task<MessageDto> SendMessage(Guid sessionId, string text, CancellationToken ct = default) =>
-        Run(() => workspace.Send(Acting, sessionId, text, ct));
+                 "For unrelated work, or when the session's context is more than about half full (contextTokens of contextWindow), start a new session instead. " +
+                 "Files (screenshots, logs) go along in files or attachments.")]
+    public Task<MessageDto> SendMessage(
+        Guid sessionId,
+        [Description("The message. May be empty when files go along.")] string text,
+        [Description(AttachmentsText)] AttachmentInput[]? attachments = null,
+        [Description(FilesText)] ChatGptFile[]? files = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            var session = await workspace.GetSession(acting, sessionId, ct);
+            var attached = await Attach(acting, session.ProjectId, attachments, files, ct);
+            return await workspace.Send(acting, sessionId, text, ct, attached);
+        });
+
+    [McpServerTool(Name = "upload_link", Destructive = false),
+     Description("A link to upload files to a project over HTTP yourself, for an AI that can send a file (curl, a script): " +
+                 "POST it as multipart form data, or as the raw body with ?name=<file name>. Each upload answers with an attachment id " +
+                 "to pass in attachments ([{\"attachmentId\": …}]) to start_session or send_message. " +
+                 "The link works for 15 minutes, needs no other sign-in, and only adds uploads that stay yours until sent; unsent ones go after a day. " +
+                 "In ChatGPT, pass the user's files in files instead.")]
+    public Task<UploadLinkDto> UploadLink(
+        [Description("Project id or name.")] string project,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            return uploadLinks.Create(acting, await workspace.ResolveProject(acting, project, ct));
+        });
+
+    [McpServerTool(Name = "import_file", Destructive = false),
+     McpMeta("openai/fileParams", JsonValue = ChatGptFileParams),
+     Description("Takes files into a project ahead of a message, without sending anything: in ChatGPT the user's files (or an image you made) through files, " +
+                 "otherwise attachments by https URL or inline base64. Answers each with an attachment id: check it with read_attachment, " +
+                 "then send it with send_message or start_session in attachments ([{\"attachmentId\": …}]); the agent then finds it in its folder " +
+                 "(list_attachments gives where). Unsent imports stay yours alone and go after a day.")]
+    public Task<List<AttachmentDto>> ImportFile(
+        [Description("Project id or name.")] string project,
+        [Description(AttachmentsText)] AttachmentInput[]? attachments = null,
+        [Description(FilesText)] ChatGptFile[]? files = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            if ((attachments?.Length ?? 0) + (files?.Length ?? 0) == 0)
+                throw WorkspaceException.Invalid("attachment_invalid", "give files or attachments");
+            if ((attachments?.Length ?? 0) + (files?.Length ?? 0) > Attachments.MaxPerMessage)
+                throw WorkspaceException.Invalid("too_many_attachments");
+            var acting = Acting;
+            var projectId = await workspace.ResolveProject(acting, project, ct);
+            var imported = new List<AttachmentDto>();
+            foreach (var f in files ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(f.DownloadUrl)) throw WorkspaceException.Invalid("attachment_invalid", "download_url is required");
+                imported.Add(await Import(acting, projectId, f.DownloadUrl, f.FileName, f.MimeType, ct));
+            }
+            foreach (var a in attachments ?? [])
+            {
+                var given = (string.IsNullOrWhiteSpace(a.Url) ? 0 : 1) + (string.IsNullOrEmpty(a.ContentBase64) ? 0 : 1);
+                if (a.AttachmentId is not null || given != 1) throw WorkspaceException.Invalid("attachment_invalid", "give exactly one of url or contentBase64");
+                imported.Add(!string.IsNullOrWhiteSpace(a.Url) ? await Import(acting, projectId, a.Url, a.Name, a.ContentType, ct) : await Inline(acting, projectId, a, ct));
+            }
+            return imported;
+        });
+
+    [McpServerTool(Name = "list_attachments", ReadOnly = true),
+     Description("The files of a session's messages, oldest first, with where each is on the worker: relativePath in the session's folder " +
+                 "(the agent's working folder) and workerPath, the full path once the worker has a folder for the session. " +
+                 "The worker saves a message's files there when its turn starts (handledByAgent: that turn has run), checked against sha256. " +
+                 "Tell the agent the path when you ask it to use a file.")]
+    public Task<List<SessionAttachmentDto>> ListAttachments(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.ListSessionAttachments(Acting, sessionId, ct));
+
+    /// <summary>An image up to this size comes back as an image; a larger one is described only.</summary>
+    private const int MaxImageBytes = 5 * 1024 * 1024;
+    private const int MaxTextBytes = 256 * 1024;
+
+    [McpServerTool(Name = "read_attachment", ReadOnly = true),
+     Description("A file that went with a message of a session (get_session lists them per message): an image as an image you can look at, " +
+                 "text as text (up to 256 KB), anything else described only.")]
+    public Task<CallToolResult> ReadAttachment(Guid attachmentId, CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var file = await workspace.ReadAttachment(Acting, attachmentId, ct);
+            var a = file.Attachment;
+            var about = $"{a.Name} ({a.ContentType}, {a.Size} bytes)";
+            if (a.Image && a.Size <= MaxImageBytes)
+                return new CallToolResult { Content = [new TextContentBlock { Text = about }, ImageContentBlock.FromBytes(file.Data, a.ContentType)] };
+            if (a.Size <= MaxTextBytes && AsText(file.Data) is { } text)
+                return new CallToolResult { Content = [new TextContentBlock { Text = about }, new TextContentBlock { Text = text }] };
+            return new CallToolResult { Content = [new TextContentBlock { Text = about + ": not shown here; the person sees it in Foreman, the agent in its folder." }] };
+        });
+
+    /// <summary>The bytes as text when they are: valid UTF-8 without NUL bytes.</summary>
+    private static string? AsText(byte[] data)
+    {
+        if (data.Contains((byte)0)) return null;
+        try
+        {
+            return new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(data);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+    }
 
     [McpServerTool(Name = "answer_session", Destructive = false),
      Description("Answers what a waiting session waits for: approve (true or false) for an approval, answer (text) for a question.")]
@@ -539,10 +776,9 @@ public sealed class ForemanTools(
     /* ------------------------------- processes ------------------------------ */
 
     [McpServerTool(Name = "list_processes", ReadOnly = true),
-     Description("The processes agents run for projects on workers (dev servers, APIs, tools), with a link per port that opens the app in the user's browser. " +
-                 "They belong to a project, not to a session: every session of the project sees and manages them. " +
-                 "Most run in the project's own folder on the worker (main); one with a sessionId runs in that session's folder, on its branch. " +
-                 "Agents start them; ask one with send_message for a new one.")]
+     Description("The processes that run for projects on workers (dev servers, APIs, tools), with a link per port that opens the app in the user's browser. " +
+                 "Those without a sessionId are the project's environment's (see get_environment): every session of the project sees them. " +
+                 "One with a sessionId is a session's own, run in its folder on its branch to test something apart.")]
     public Task<List<ProcessInfoDto>> ListProcesses(
         [Description("Only the processes of this project (id or name).")] string? project = null,
         [Description("Only the processes running in this session's folder.")] Guid? sessionId = null,
@@ -597,6 +833,66 @@ public sealed class ForemanTools(
     [McpServerTool(Name = "remove_process", Destructive = true),
      Description("Stops a process if it runs and takes it off the list. Its worker does it within a few seconds.")]
     public Task<string> RemoveProcess(Guid processId, CancellationToken ct = default) => AskProcess(processId, "remove", ct);
+
+    /* ------------------------ development environment ------------------------ */
+
+    [McpServerTool(Name = "get_environment", ReadOnly = true),
+     Description("A project's development environment: the worker it runs on, per repository the ref it should run and the commit it runs, " +
+                 "its processes, and its status: None (no worker), Waiting (the worker has not taken it up), Applying (switching), " +
+                 "Running, or Failed (the last change failed and it went back to what ran before; error says why). " +
+                 "The processes as they run, with links to their apps, are in list_processes.")]
+    public Task<EnvironmentDto> GetEnvironment(
+        [Description("The project (id or name).")] string project,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.GetEnvironment(Acting, await workspace.ResolveProject(Acting, project, ct), ct));
+
+    [McpServerTool(Name = "run_in_environment", Destructive = false),
+     Description("Has a project's environment run another version: a session's branch (sessionId), or a branch, tag or commit (ref); " +
+                 "neither: the latest of the default branch. The worker fetches, checks it out and restarts the processes, without an agent; " +
+                 "it takes a few seconds to a minute. Read get_environment for the outcome: if it failed it runs what ran before, and error says why. " +
+                 "A session's branch is found on the worker that ran the session; on another worker only once the session has pushed it.")]
+    public Task<EnvironmentDto> RunInEnvironment(
+        [Description("The project (id or name).")] string project,
+        [Description("A session of the project whose branch to run.")] Guid? sessionId = null,
+        [Description("A branch, tag or commit; leave out (and sessionId too) for the default branch.")] string? @ref = null,
+        [Description("Only this repository (id); leave out for all of them.")] Guid? repositoryId = null,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.RunInEnvironment(Acting, await workspace.ResolveProject(Acting, project, ct), @ref, repositoryId, sessionId, ct));
+
+    [McpServerTool(Name = "set_environment_process", Destructive = false),
+     Description("Adds a process to a project's environment, or changes the one with this name: a dev server, an API. " +
+                 "The worker starts it in the environment's folder, and again after every switch. " +
+                 "Let it listen on localhost and print its address: that becomes a link to open the app.")]
+    public Task<EnvironmentDto> SetEnvironmentProcess(
+        [Description("The project (id or name).")] string project,
+        [Description("A short name, unique in the environment, e.g. \"api\" or \"ui\".")] string name,
+        [Description("The shell command line, e.g. \"npm install && npm run dev\".")] string command,
+        [Description("Where it runs, relative to the environment's folder: a repository's folder such as \"ui\"; leave out for the folder itself.")] string? directory = null,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.SetEnvironmentProcess(Acting, await workspace.ResolveProject(Acting, project, ct), null, name, command, directory, ct));
+
+    [McpServerTool(Name = "remove_environment_process", Destructive = true),
+     Description("Takes a process out of a project's environment: the worker stops it.")]
+    public Task<EnvironmentDto> RemoveEnvironmentProcess(
+        [Description("The project (id or name).")] string project,
+        [Description("The process's name or id.")] string process,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.RemoveEnvironmentProcess(Acting, await workspace.ResolveProject(Acting, project, ct), process, ct));
+
+    [McpServerTool(Name = "set_environment_worker", Destructive = false),
+     Description("Sets the worker a project's environment runs on: one of the user's own, or one lent to the project. " +
+                 "Its processes stop on the worker it ran on and start on the new one. Leave out worker to stop the environment.")]
+    public Task<EnvironmentDto> SetEnvironmentWorker(
+        [Description("The project (id or name).")] string project,
+        [Description("The worker (id or name); leave out to run the environment nowhere.")] string? worker = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            var projectId = await workspace.ResolveProject(acting, project, ct);
+            Guid? workerId = worker is null ? null : (await workspace.ResolveWorker(acting, worker, ct)).Id;
+            return await workspace.SetEnvironmentWorker(acting, projectId, workerId, ct);
+        });
 
     private Task<string> AskProcess(Guid processId, string action, CancellationToken ct) =>
         Run(async () =>

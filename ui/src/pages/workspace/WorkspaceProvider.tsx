@@ -25,6 +25,7 @@ import {
   type NewSession,
 } from "./api"
 import type {
+  Environment,
   Checkout,
   Goal,
   Process,
@@ -72,6 +73,8 @@ interface WorkspaceValue {
   sessions: Session[]
   /** The projects' goals: those still to reach first. */
   goals: Goal[]
+  /** The projects' development environments: one for every project. */
+  environments: Environment[]
 
   panes: Pane[]
   focusedPaneId: string
@@ -89,7 +92,17 @@ interface WorkspaceValue {
   /** Resolves when the session is started and open; rejects (after a toast) when the API refuses. */
   createSession: (input: NewSession) => Promise<void>
 
-  send: (sessionId: string, text: string) => Promise<void>
+  /** Whether the new-project dialog is open. */
+  newProjectOpen: boolean
+  startNewProject: () => void
+  closeNewProject: () => void
+
+  /** With attachments (ids of uploads to the session's project), the text may be empty. */
+  send: (
+    sessionId: string,
+    text: string,
+    attachmentIds?: string[]
+  ) => Promise<void>
   /** Answers what the session waits for: an approval (true/false) or a question (the answer). */
   answer: (sessionId: string, reply: boolean | string) => Promise<void>
 }
@@ -105,6 +118,7 @@ const EMPTY: Workspace = {
   sessions: [],
   processes: [],
   goals: [],
+  environments: [],
 }
 const NO_FILES: Record<string, string[]> = {}
 
@@ -140,6 +154,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [focusedPaneId, setFocusedPaneId] = useState(storedPanes[0].id)
   const [newSessionFor, setNewSessionFor] = useState<string | null>(null)
   const [newSessionGoal, setNewSessionGoal] = useState<string | null>(null)
+  const [newProjectOpen, setNewProjectOpen] = useState(false)
 
   // Until the API has answered, nothing is known to be gone.
   const panes = useMemo(
@@ -268,8 +283,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   )
 
   const send = useCallback(
-    async (sessionId: string, text: string) => {
-      await sendMessage(sessionId, text).catch(reportError)
+    async (sessionId: string, text: string, attachmentIds?: string[]) => {
+      await sendMessage(sessionId, text, attachmentIds).catch(reportError)
       refresh(sessionId)
     },
     [refresh, reportError]
@@ -305,6 +320,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       files: NO_FILES,
       sessions: data.sessions,
       goals: data.goals ?? [],
+      environments: data.environments ?? [],
       panes,
       focusedPaneId: focused.id,
       focusPane: setFocusedPaneId,
@@ -318,6 +334,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       },
       closeNewSession: () => setNewSessionFor(null),
       createSession,
+      newProjectOpen,
+      startNewProject: () => setNewProjectOpen(true),
+      closeNewProject: () => setNewProjectOpen(false),
       send,
       answer,
     }),
@@ -332,6 +351,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       newSessionFor,
       newSessionGoal,
       createSession,
+      newProjectOpen,
       send,
       answer,
       actOnProcess,
@@ -348,6 +368,10 @@ const ERROR_TEXT: Partial<Record<string, TranslationKey>> = {
   not_waiting: "workspace.error.notWaiting",
   message_too_long: "workspace.error.tooLong",
   goal_not_found: "workspace.error.goalGone",
+  attachment_not_found: "attachments.error.gone",
+  attachment_too_large: "attachments.error.tooLarge",
+  too_many_attachments: "attachments.error.tooMany",
+  attachment_quota_exceeded: "attachments.error.quota",
 }
 
 export function useWorkspace(): WorkspaceValue {

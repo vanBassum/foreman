@@ -15,6 +15,7 @@ public sealed class Daemon(
     SessionRunner runner,
     AppTunnel tunnel,
     DevProcesses processes,
+    EnvironmentRunner environments,
     Updater updater,
     UsageMonitor usage,
     ILogger<Daemon> logger) : BackgroundService
@@ -66,7 +67,7 @@ public sealed class Daemon(
                         if (_stops.TryRemove(id, out var done)) done.Dispose();
                     }
 
-                var poll = await client.Poll(options.Capacity, _running.Keys.ToList(), processes.Report(), usage.Latest, ct);
+                var poll = await client.Poll(options.Capacity, _running.Keys.ToList(), processes.Report(), usage.Latest, ct, environments.Report());
                 usage.Tick(ct);
                 foreach (var id in poll.Stops ?? [])
                     if (_stops.TryGetValue(id, out var stop) && !stop.IsCancellationRequested)
@@ -79,6 +80,7 @@ public sealed class Daemon(
                     logger.LogInformation("Process {Process}: {Action}, as asked in Foreman", command.ProcessId, command.Action);
                     processes.Apply(command);
                 }
+                environments.Sync(poll.Environments, ct);
                 if (name != poll.WorkerName)
                 {
                     logger.LogInformation("Working as {Worker} for {Api}, in {WorkDirectory} (version {Version})",
@@ -94,9 +96,11 @@ public sealed class Daemon(
                 }
                 backoff = options.PollInterval;
 
-                // Idle: no turn runs and no dev process runs, so an update interrupts nothing.
+                // Idle: no turn runs, no session's own process runs and no environment is switching, so an update
+                // interrupts nothing. The environments' processes start again after it, as they were.
                 var idle = _running.Values.All(t => t.IsCompleted)
-                    && processes.List().All(p => p.Status != DevProcessStatus.Running);
+                    && processes.List().All(p => p.SessionId is null || p.Status != DevProcessStatus.Running)
+                    && !environments.Busy;
                 await updater.Tick(idle, ct);
                 if (updater.Restarting) break;
             }

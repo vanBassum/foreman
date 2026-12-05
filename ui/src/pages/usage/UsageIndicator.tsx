@@ -40,10 +40,12 @@ import {
 } from "./usage"
 
 /* -------------------------------------------------------------------------- */
-/*  Claude subscription usage, compact at the foot of the menu: a ring with   */
-/*  the limit closest to full of one worker, and the details of every limit   */
-/*  in a popover. Workers are picked one at a time: each may be signed in     */
-/*  with another account, so their percentages are never added up.           */
+/*  Claude subscription usage at the foot of the menu: the five hours and     */
+/*  the week of one worker, always in sight, as bars with the even pace       */
+/*  marked; folded to icons, a ring with the limit closest to full. The       */
+/*  details of every limit are in a popover. Workers are picked one at a      */
+/*  time: each may be signed in with another account, so their percentages   */
+/*  are never added up.                                                       */
 /* -------------------------------------------------------------------------- */
 
 const WORKER_STORAGE = "foreman.usageWorker"
@@ -68,11 +70,21 @@ const LEVEL_BAR: Record<Level, string> = {
 }
 
 /** A ring filled to the percentage; an empty, dashed ring when nothing is known. */
-function Ring({ window }: { window: UsageWindow | null }) {
+function Ring({
+  window,
+  className,
+}: {
+  window: UsageWindow | null
+  className?: string
+}) {
   const r = 7
   const c = 2 * Math.PI * r
   return (
-    <svg viewBox="0 0 18 18" className="size-4 shrink-0 -rotate-90" aria-hidden>
+    <svg
+      viewBox="0 0 18 18"
+      className={cn("size-4 shrink-0 -rotate-90", className)}
+      aria-hidden
+    >
       <circle
         cx="9"
         cy="9"
@@ -114,6 +126,57 @@ function useWindowLabel() {
         return window.model ? `${window.kind} · ${window.model}` : window.kind
     }
   }
+}
+
+/** One limit in the menu itself: a short name, a bar with the even pace marked, the percentage. */
+function MiniBar({
+  label,
+  window,
+  now,
+}: {
+  label: string
+  window: UsageWindow | undefined
+  now: number
+}) {
+  const { t } = useTranslation()
+  const state = window ? windowState(window, now) : "reset"
+  const known = window && state !== "reset" ? window : null
+  const even = known ? pace(known, now) : null
+  return (
+    <span className="flex items-center gap-2 text-xs">
+      <span className="w-9 shrink-0 text-muted-foreground">{label}</span>
+      <span className="relative h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
+        {known && (
+          <span
+            className={cn(
+              "block h-full rounded-full",
+              LEVEL_BAR[level(known)],
+              state === "stale" && "opacity-50"
+            )}
+            style={{ width: `${Math.min(100, known.percent)}%` }}
+          />
+        )}
+        {even !== null && (
+          <span
+            className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-foreground/70"
+            style={{ left: `${even}%` }}
+          />
+        )}
+      </span>
+      <span
+        className={cn(
+          "w-8 shrink-0 text-right tabular-nums",
+          known && level(known) !== "normal"
+            ? "font-semibold text-foreground"
+            : "text-muted-foreground"
+        )}
+      >
+        {known
+          ? t("usage.percent", { percent: Math.round(known.percent) })
+          : "—"}
+      </span>
+    </span>
+  )
 }
 
 function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
@@ -273,6 +336,7 @@ export function UsageIndicator() {
   if (!selected) return null
 
   const top = tightest(selected.usage, now)
+  const windows = selected.usage?.windows ?? []
   const summary = top
     ? t("usage.summary", {
         percent: Math.round(top.percent),
@@ -288,21 +352,24 @@ export function UsageIndicator() {
             <SidebarMenuButton
               aria-label={t("usage.title")}
               title={summary}
-              className="data-[state=open]:bg-sidebar-accent"
+              className="h-auto py-1.5 data-[state=open]:bg-sidebar-accent"
             >
-              <Ring window={top} />
-              <span className="truncate">{t("usage.title")}</span>
-              <span
-                className={cn(
-                  "ml-auto text-xs tabular-nums",
-                  top && level(top) !== "normal"
-                    ? "font-semibold text-foreground"
-                    : "text-muted-foreground"
-                )}
-              >
-                {top
-                  ? t("usage.percent", { percent: Math.round(top.percent) })
-                  : "—"}
+              {/* Folded to icons: the ring alone. */}
+              <Ring
+                window={top}
+                className="hidden group-data-[collapsible=icon]:block"
+              />
+              <span className="flex min-w-0 flex-1 flex-col gap-1 group-data-[collapsible=icon]:hidden">
+                <MiniBar
+                  label={t("usage.short.session")}
+                  window={windows.find((w) => w.kind === "session")}
+                  now={now}
+                />
+                <MiniBar
+                  label={t("usage.short.week")}
+                  window={windows.find((w) => w.kind === "weekly_all")}
+                  now={now}
+                />
               </span>
             </SidebarMenuButton>
           </PopoverTrigger>

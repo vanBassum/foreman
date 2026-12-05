@@ -25,7 +25,10 @@ public sealed record Repository(Guid Id, string Name, string Url);
 
 public sealed record Checkout(Guid Id, Guid ProjectId, Guid WorkerId, string Branch, string Path);
 
-public sealed record JobMessage(long Id, string From, string Text);
+/// <summary>A file that came with a message; <see cref="Sha256"/> in hex, to check the download against.</summary>
+public sealed record JobAttachment(Guid Id, string Name, string ContentType, long Size, bool Image, string Sha256);
+
+public sealed record JobMessage(long Id, string From, string Text, IReadOnlyList<JobAttachment>? Attachments = null);
 
 public sealed record Job(
     Guid SessionId,
@@ -47,9 +50,49 @@ public sealed record Job(
 /// <summary>What the person asked for in the UI: "stop", "restart" or "remove" a process.</summary>
 public sealed record ProcessCommand(Guid ProcessId, string Action);
 
+/// <summary>A repository of a project's environment, and the ref it should run: a branch, tag or commit; null for the default branch.</summary>
+public sealed record EnvironmentRepository(Guid Id, string Name, string Url, string? Ref);
+
+/// <summary>A process of a project's environment. <see cref="Directory"/>: relative to its folder, "." for the folder itself.</summary>
+public sealed record EnvironmentProcessSpec(string Name, string Command, string Directory);
+
+/// <summary>A project's environment as it should be at <see cref="Generation"/> (api/Foreman.Api/Workspace/Environments.cs).</summary>
+public sealed record EnvironmentSpec(
+    Guid ProjectId,
+    string ProjectName,
+    int Generation,
+    IReadOnlyList<EnvironmentRepository> Repositories,
+    IReadOnlyList<EnvironmentProcessSpec> Processes);
+
+public enum EnvironmentState
+{
+    Applying,
+    Running,
+    Failed,
+}
+
+/// <summary>A repository as the environment has it: the commit checked out, and the ref it came from.</summary>
+public sealed record EnvironmentRepositoryReport(Guid Id, string? Commit, string? Ref);
+
+/// <summary>
+/// An environment as this worker runs it. <see cref="Generation"/>: the one
+/// it switched to (Running), tried and went back from (Failed), or is
+/// switching to (Applying).
+/// </summary>
+public sealed record EnvironmentReport(
+    Guid ProjectId,
+    int Generation,
+    EnvironmentState State,
+    string? Error,
+    IReadOnlyList<EnvironmentRepositoryReport> Repositories);
+
+/// <summary>Where a change a session asked of its project's environment runs: on this worker (<see cref="Here"/>), or on <see cref="WorkerName"/>.</summary>
+public sealed record EnvironmentHost(bool Here, string? WorkerName, int Generation);
+
 /// <param name="Stops">Sessions this worker runs that someone stopped in Foreman.</param>
+/// <param name="Environments">The projects' environments this worker is to run; null from a Foreman without environments.</param>
 public sealed record PollResult(Guid WorkerId, string WorkerName, IReadOnlyList<Job> Jobs, IReadOnlyList<ProcessCommand>? Commands = null,
-    IReadOnlyList<Guid>? Stops = null);
+    IReadOnlyList<Guid>? Stops = null, IReadOnlyList<EnvironmentSpec>? Environments = null);
 
 /// <summary>One worker build Foreman offers (api/Foreman.Api/Workers/WorkerReleases.cs).</summary>
 public sealed record WorkerReleaseFile(string Rid, string Url, string Sha256, long Size);
@@ -88,10 +131,45 @@ public sealed class ForemanClient(HttpClient http)
 
     /// <summary>
     /// Asks for work, and tells which sessions run, which processes there are,
-    /// and the subscription's usage limits as last known (for the owner alone).
+    /// how far the environments are, and the subscription's usage limits as
+    /// last known (for the owner alone).
     /// </summary>
-    public Task<PollResult> Poll(int capacity, IReadOnlyCollection<Guid> running, IReadOnlyList<DevProcessReport> processes, UsageReport? usage, CancellationToken ct) =>
-        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes, usage }, ct);
+    public Task<PollResult> Poll(int capacity, IReadOnlyCollection<Guid> running, IReadOnlyList<DevProcessReport> processes, UsageReport? usage, CancellationToken ct,
+        IReadOnlyList<EnvironmentReport>? environments = null) =>
+        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes, usage, features = Features, environments }, ct);
+
+    /// <summary>What this daemon can do, so Foreman sends what it can take: files with messages.</summary>
+    public static readonly string[] Features = ["attachments"];
+
+    /// <summary>Writes a file of a message of a session this worker runs to the stream; more than <paramref name="max"/> bytes is refused.</summary>
+    public async Task DownloadAttachment(Guid attachmentId, Stream into, long max, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/worker/attachments/{attachmentId}");
+        if (Token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        if (response.StatusCode == HttpStatusCode.Unauthorized && Token is not null) throw new UnpairedException();
+        if (!response.IsSuccessStatusCode) throw new HttpRequestException($"GET attachment: {(int)response.StatusCode}", null, response.StatusCode);
+        if (response.Content.Headers.ContentLength > max) throw new InvalidDataException("larger than a worker takes");
+        await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await body.ReadAsync(buffer, timeout.Token)) > 0)
+        {
+            if ((total += read) > max) throw new InvalidDataException("larger than a worker takes");
+            await into.WriteAsync(buffer.AsMemory(0, read), timeout.Token);
+        }
+    }
+
+    /// <summary>The session's agent adds a process to its project's environment, or changes it.</summary>
+    public Task<EnvironmentHost> SetEnvironmentProcess(Guid sessionId, string name, string command, string? directory, CancellationToken ct) =>
+        Send<EnvironmentHost>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/environment/processes", new { name, command, directory }, ct);
+
+    /// <summary>The session's agent has its project's environment run a ref; null: the session's own branch.</summary>
+    public Task<EnvironmentHost> RunInEnvironment(Guid sessionId, string? @ref, CancellationToken ct) =>
+        Send<EnvironmentHost>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/environment/run", new { @ref }, ct);
 
     public Task<Checkout> ReportCheckout(Guid sessionId, string path, string branch, CancellationToken ct) =>
         Send<Checkout>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/checkout", new { path, branch }, ct);

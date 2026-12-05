@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import { apiFetch } from "@/lib/api"
 
 import type {
+  Environment,
   Goal,
   GoalStatus,
   Message,
@@ -167,15 +168,22 @@ export interface NewSession {
   message: string
   /** The goal it works towards; null for none. */
   goalId: string | null
+  /** Uploads to the project (see attachments.ts) that go with the message. */
+  attachmentIds?: string[]
 }
 
 export const startSession = (input: NewSession) =>
   apiFetch<Session>("/api/sessions", { method: "POST", body: input })
 
-export const sendMessage = (sessionId: string, text: string) =>
+/** With attachments, the text may be empty. */
+export const sendMessage = (
+  sessionId: string,
+  text: string,
+  attachmentIds: string[] = []
+) =>
   apiFetch<Message>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
     method: "POST",
-    body: { text },
+    body: { text, attachmentIds },
   })
 
 export const answerSession = (sessionId: string, reply: boolean | string) =>
@@ -226,3 +234,71 @@ export const deleteSession = (id: string) =>
 
 export const deleteGoal = (id: string) =>
   apiFetch<void>(`/api/goals/${encodeURIComponent(id)}`, { method: "DELETE" })
+
+/* ------------------------- the project's environment ------------------------ */
+
+const environmentPath = (projectId: string, rest = "") =>
+  `/api/projects/${encodeURIComponent(projectId)}/environment${rest}`
+
+/** Null: the environment runs nowhere. */
+export const setEnvironmentWorker = (
+  projectId: string,
+  workerId: string | null
+) =>
+  apiFetch<Environment>(environmentPath(projectId, "/worker"), {
+    method: "PUT",
+    body: { workerId },
+  })
+
+/**
+ * Has the environment run a ref, or a session's branch; neither: the default
+ * branch. Of one repository, or all.
+ */
+export const runInEnvironment = (
+  projectId: string,
+  target: { ref?: string | null; sessionId?: string; repositoryId?: string }
+) =>
+  apiFetch<Environment>(environmentPath(projectId, "/run"), {
+    method: "POST",
+    body: target,
+  })
+
+/** Fetches and runs the latest of what it is set to, its processes started again. */
+export const refreshEnvironment = (projectId: string) =>
+  apiFetch<Environment>(environmentPath(projectId, "/refresh"), {
+    method: "POST",
+  })
+
+export interface EnvironmentProcessInput {
+  name: string
+  command: string
+  directory: string
+}
+
+export const addEnvironmentProcess = (
+  projectId: string,
+  input: EnvironmentProcessInput
+) =>
+  apiFetch<Environment>(environmentPath(projectId, "/processes"), {
+    method: "POST",
+    body: input,
+  })
+
+export const updateEnvironmentProcess = (
+  projectId: string,
+  processId: string,
+  input: EnvironmentProcessInput
+) =>
+  apiFetch<Environment>(
+    environmentPath(projectId, `/processes/${encodeURIComponent(processId)}`),
+    { method: "PUT", body: input }
+  )
+
+export const removeEnvironmentProcess = (
+  projectId: string,
+  processId: string
+) =>
+  apiFetch<Environment>(
+    environmentPath(projectId, `/processes/${encodeURIComponent(processId)}`),
+    { method: "DELETE" }
+  )

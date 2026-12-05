@@ -24,8 +24,19 @@ public sealed record PairingTokenDto(string Token, Guid WorkerId, string WorkerN
 /// <summary>A pairing as the user sees it before allowing it.</summary>
 public sealed record PairingInfoDto(string UserCode, string WorkerName);
 
-/// <summary>A person's message the agent has not had yet. <see cref="From"/>: "Ann", or "ChatGPT for Ann".</summary>
-public sealed record JobMessageDto(long Id, string From, string Text);
+/// <summary>A file that goes with a message: the daemon downloads it (GET /api/worker/attachments/{id}) and checks it against <see cref="Sha256"/>.</summary>
+public sealed record JobAttachmentDto(Guid Id, string Name, string ContentType, long Size, bool Image, string Sha256);
+
+/// <summary>
+/// A person's message the agent has not had yet. <see cref="From"/>: "Ann", or "ChatGPT for Ann".
+/// <see cref="Attachments"/>: left out when none went with it.
+/// </summary>
+public sealed record JobMessageDto(
+    long Id,
+    string From,
+    string Text,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<JobAttachmentDto>? Attachments = null);
 
 /// <summary>
 /// A session for the daemon to work on: the project's repositories, the
@@ -51,19 +62,21 @@ public sealed record WorkerJobDto(
 /// <summary>
 /// <see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.
 /// <see cref="Stops"/>: sessions it runs that someone asked to stop: end their agent, and finish the turn as stopped.
+/// <see cref="Environments"/>: the projects' environments it is to run, as they should be; any other it stops.
 /// </summary>
 public sealed record PollResultDto(
     Guid WorkerId,
     string WorkerName,
     IReadOnlyList<WorkerJobDto> Jobs,
     IReadOnlyList<ProcessCommandDto>? Commands = null,
-    IReadOnlyList<Guid>? Stops = null);
+    IReadOnlyList<Guid>? Stops = null,
+    IReadOnlyList<EnvironmentSpecDto>? Environments = null);
 
 /// <summary>
 /// Pairing daemons with their owner, and the daemon's side of a session: taking
 /// queued sessions up, writing the agent's messages, and finishing a turn.
 /// </summary>
-public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit)
+public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit, EnvironmentStore environments, WorkerSlots slots)
 {
     public static readonly TimeSpan PairingLifetime = TimeSpan.FromMinutes(10);
     public const int PairingPollSeconds = 3;
@@ -75,6 +88,9 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     public const int MaxCapacity = 8;
     public const int MaxSteps = 200;
     public const int StepMaxLength = 500;
+
+    /// <summary>What a daemon says it can do with its poll: one that receives attachments says this.</summary>
+    public const string AttachmentsFeature = "attachments";
 
     // No vowels, no look-alikes: nothing to misread, no words (RFC 8628 §6.1).
     private const string UserCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ";
@@ -192,8 +208,11 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     /// <paramref name="capacity"/>. The rest stay queued. A lower limit lets
     /// running sessions finish; a higher one takes more at this poll.
     /// </summary>
-    public async Task<PollResultDto> Poll(Guid workerId, int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct)
+    /// <param name="features">What the daemon can do (<see cref="AttachmentsFeature"/>); an older one says nothing.</param>
+    public async Task<PollResultDto> Poll(Guid workerId, int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct,
+        IReadOnlyCollection<string>? features = null)
     {
+        var attachments = features?.Contains(AttachmentsFeature) == true;
         var now = Now;
         var runningIds = running.ToList();
         var reported = Math.Clamp(capacity, 0, MaxCapacity);
@@ -204,10 +223,13 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         await db.Workers.Where(w => w.Id == workerId)
             .ExecuteUpdateAsync(u => u.SetProperty(w => w.ReportedCapacity, reported), ct);
         var worker = await db.Workers.AsNoTracking().SingleAsync(w => w.Id == workerId, ct);
+        slots.Polled(workerId, reported, worker.MaxSessions ?? reported, runningIds);
 
-        await db.AgentSessions
-            .Where(s => s.WorkerId == workerId && s.Status == AgentSessionStatus.Running && !runningIds.Contains(s.Id))
-            .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, AgentSessionStatus.Queued), ct);
+        var lost = db.AgentSessions
+            .Where(s => s.WorkerId == workerId && s.Status == AgentSessionStatus.Running && !runningIds.Contains(s.Id));
+        foreach (var id in await lost.Select(s => s.Id).ToListAsync(ct))
+            slots.Note(workerId, "Queued this session again: the worker had it running, but its daemon no longer runs it (restarted, or the end of the turn was not reported).", id);
+        await lost.ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, AgentSessionStatus.Queued), ct);
 
         // What runs: what Foreman counts on it, or what the daemon still runs
         // (a turn Foreman took away, finishing), whichever is more.
@@ -221,17 +243,12 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             return new PollResultDto(worker.Id, worker.Name, jobs);
         }
 
-        var queued = await db.AgentSessions
-            .Where(s => s.Status == AgentSessionStatus.Queued
-                && (s.WorkerId == workerId
-                    || (s.WorkerId == null && (s.StartedByUserId == worker.OwnerUserId
-                        || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))
-                && db.Projects.Any(p => p.Id == s.ProjectId
-                    && (p.OwnerUserId == worker.OwnerUserId || p.Members.Any(m => m.UserId == worker.OwnerUserId))))
+        var queued = await QueuedFor(db, workerId, worker.OwnerUserId)
+            .Where(s => !runningIds.Contains(s.Id))
             .Select(s => new { s.Id, s.UpdatedAt })
             .ToListAsync(ct);
 
-        foreach (var candidate in queued.OrderBy(s => s.UpdatedAt).Take(free))
+        foreach (var candidate in queued.OrderBy(s => s.UpdatedAt).ThenBy(s => s.Id).Take(free))
         {
             // Another worker may take it at the same moment: only one wins.
             var taken = await db.AgentSessions
@@ -240,13 +257,30 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                     .SetProperty(s => s.Status, AgentSessionStatus.Running)
                     .SetProperty(s => s.WorkerId, workerId)
                     .SetProperty(s => s.UpdatedAt, now), ct);
-            if (taken == 1) jobs.Add(await Job(candidate.Id, ct));
+            if (taken != 1) continue;
+            slots.Took(workerId, candidate.Id);
+            jobs.Add(await Job(candidate.Id, attachments, ct));
         }
         await transaction.CommitAsync(ct);
         return new PollResultDto(worker.Id, worker.Name, jobs);
     }
 
-    private async Task<WorkerJobDto> Job(Guid sessionId, CancellationToken ct)
+    /// <summary>
+    /// The queued sessions a worker may take up, of whoever: those meant for
+    /// it, and those for any worker that its owner started or that are of a
+    /// project it is lent to, in projects its owner is in. It takes them
+    /// oldest change first (<see cref="AgentSession.UpdatedAt"/>, then id).
+    /// </summary>
+    public static IQueryable<AgentSession> QueuedFor(ForemanDbContext db, Guid workerId, Guid ownerUserId) =>
+        db.AgentSessions.Where(s => s.Status == AgentSessionStatus.Queued
+            && (s.WorkerId == workerId
+                || (s.WorkerId == null && (s.StartedByUserId == ownerUserId
+                    || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))
+            && db.Projects.Any(p => p.Id == s.ProjectId
+                && (p.OwnerUserId == ownerUserId || p.Members.Any(m => m.UserId == ownerUserId))));
+
+    /// <param name="attachments">Whether the daemon receives attachments; an older one gets their names in the text instead, so the agent knows.</param>
+    private async Task<WorkerJobDto> Job(Guid sessionId, bool attachments, CancellationToken ct)
     {
         var session = await db.AgentSessions.AsNoTracking().SingleAsync(s => s.Id == sessionId, ct);
         var project = await db.Projects.AsNoTracking().Include(p => p.Repositories).SingleAsync(p => p.Id == session.ProjectId, ct);
@@ -266,6 +300,23 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             var person = names.GetValueOrDefault(m.AuthorUserId ?? Guid.Empty, "?");
             return m.AuthorKind == ActorKind.Ai ? $"{m.AuthorName} for {person}" : person;
         }
+        var messageIds = messages.Select(m => m.Id).ToList();
+        var files = (await db.Attachments.AsNoTracking()
+                .Where(a => a.MessageId != null && messageIds.Contains(a.MessageId.Value))
+                .ToListAsync(ct))
+            .OrderBy(a => a.Position)
+            .GroupBy(a => a.MessageId!.Value)
+            .ToDictionary(g => g.Key, g => g.Select(a =>
+                new JobAttachmentDto(a.Id, a.Name, a.ContentType, a.Size, a.IsImage, Convert.ToHexStringLower(a.Sha256))).ToList());
+        JobMessageDto ToJob(SessionMessage m)
+        {
+            var attached = files.GetValueOrDefault(m.Id);
+            if (attached is null) return new JobMessageDto(m.Id, From(m), m.Text);
+            if (attachments) return new JobMessageDto(m.Id, From(m), m.Text, attached);
+            var names = string.Join(", ", attached.Select(a => a.Name));
+            return new JobMessageDto(m.Id, From(m),
+                $"{m.Text}\n\n[Attached in Foreman, but this worker is too old to receive files: {names}. Ask the person to update the worker.]".TrimStart());
+        }
 
         return new WorkerJobDto(
             session.Id,
@@ -273,12 +324,28 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             project.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList(),
             checkout,
             session.AgentSessionId,
-            messages.Select(m => new JobMessageDto(m.Id, From(m), m.Text)).ToList(),
+            messages.Select(ToJob).ToList(),
             session.Title,
             project.Id,
             AgentModels.ModelOf(session.Model),
             AgentModels.ContextLimitOf(session.ContextLimit),
             AgentModels.EffortOf(session.Effort));
+    }
+
+    /// <summary>
+    /// The bytes of an attachment for the daemon: only of a message of a
+    /// session this worker runs now. Anything else is not found.
+    /// </summary>
+    public async Task<AttachmentFile> ReadAttachment(Guid workerId, Guid attachmentId, CancellationToken ct)
+    {
+        var attachment = await db.Attachments.AsNoTracking()
+            .Where(a => a.Id == attachmentId && a.MessageId != null
+                && db.AgentSessions.Any(s => s.Id == a.SessionId && s.WorkerId == workerId
+                    && (s.Status == AgentSessionStatus.Running || s.Status == AgentSessionStatus.Waiting)))
+            .SingleOrDefaultAsync(ct)
+            ?? throw WorkspaceException.NotFound("attachment");
+        var data = await db.AttachmentContents.Where(c => c.AttachmentId == attachmentId).Select(c => c.Data).SingleAsync(ct);
+        return new AttachmentFile(Attachments.ToDto(attachment), data);
     }
 
     /// <summary>The project of each of these sessions, for processes a daemon reports by session only.</summary>
@@ -407,6 +474,58 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         session.Title = WorkspaceService.ValidTitle(title) ?? throw WorkspaceException.Invalid("title_required");
         session.UpdatedAt = Now;
         await db.SaveChangesAsync(ct);
+    }
+
+    /* ------------------------ the project's environment ------------------------ */
+
+    /// <summary>What the worker is to run of the projects' environments, and what it reported of them.</summary>
+    public async Task<List<EnvironmentSpecDto>> Environments(Guid workerId, IReadOnlyList<EnvironmentReportInput>? reported, CancellationToken ct)
+    {
+        await environments.Reported(workerId, reported, ct);
+        var owner = await db.Workers.Where(w => w.Id == workerId).Select(w => w.OwnerUserId).SingleAsync(ct);
+        return await environments.SpecsFor(workerId, owner, ct);
+    }
+
+    /// <summary>
+    /// The session's agent adds a process to its project's environment, or
+    /// changes it. Without a worker yet, the environment runs on this one.
+    /// </summary>
+    public async Task<EnvironmentHostDto> SetEnvironmentProcess(Guid workerId, Guid sessionId, string? name, string? command, string? directory,
+        CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        var environment = await environments.Load(session.ProjectId, ct);
+        if (environment.WorkerId is null)
+        {
+            environment.WorkerId = workerId;
+            environments.Changed(environment);
+        }
+        await environments.SetProcess(session.ProjectId, null, name, command, directory, ct);
+        await db.SaveChangesAsync(ct);
+        return await Host(workerId, environment, ct);
+    }
+
+    /// <summary>
+    /// The session's agent has the environment run <paramref name="ref"/> in
+    /// every repository; without one, the session's own branch. Without a
+    /// worker yet, the environment runs on this one.
+    /// </summary>
+    public async Task<EnvironmentHostDto> RunInEnvironment(Guid workerId, Guid sessionId, string? @ref, CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        var target = EnvironmentStore.ValidRef(@ref)
+            ?? await db.Checkouts.Where(c => c.Id == session.CheckoutId).Select(c => c.Branch).SingleOrDefaultAsync(ct)
+            ?? throw WorkspaceException.Conflict("session_has_no_branch");
+        var environment = await environments.Load(session.ProjectId, ct);
+        environment.WorkerId ??= workerId;
+        await environments.SetRef(session.ProjectId, target, null, ct);
+        return await Host(workerId, environment, ct);
+    }
+
+    private async Task<EnvironmentHostDto> Host(Guid workerId, ProjectEnvironment environment, CancellationToken ct)
+    {
+        var name = await db.Workers.Where(w => w.Id == environment.WorkerId).Select(w => w.Name).SingleOrDefaultAsync(ct);
+        return new EnvironmentHostDto(environment.WorkerId == workerId, name, environment.Generation);
     }
 
     private async Task<AgentSession> RunningHere(Guid workerId, Guid sessionId, CancellationToken ct) =>

@@ -66,6 +66,70 @@ public sealed class Repository
     /// <summary>What a worker clones, e.g. "git@github.com:me/foreman.git", an https URL or a local path.</summary>
     public required string Url { get; set; }
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>
+    /// What the project's environment runs of it: a branch (a session's own
+    /// branch too), a tag or a commit. Null: the head of the default branch.
+    /// </summary>
+    public string? EnvironmentRef { get; set; }
+}
+
+/// <summary>
+/// The project's development environment: its own folder on one worker, with
+/// every repository on the ref it is set to (<see cref="Repository.EnvironmentRef"/>),
+/// and the processes that run there (<see cref="Processes"/>): the apps the
+/// project's people open and test. It runs apart from the sessions; they, an
+/// AI or a person ask it to run another branch or commit, and the worker does
+/// so without an agent. Made the first time something is set.
+/// </summary>
+public sealed class ProjectEnvironment
+{
+    public const int ErrorMaxLength = 4000;
+
+    public Guid ProjectId { get; set; }
+
+    /// <summary>Where it runs: a worker of someone in the project, or one lent to it. Null: nowhere.</summary>
+    public Guid? WorkerId { get; set; }
+
+    /// <summary>
+    /// Goes up with every change to what it should run (a ref, a process, the
+    /// worker). The worker reports which generation it runs, so Foreman knows
+    /// when a change has been carried out.
+    /// </summary>
+    public int Generation { get; set; }
+
+    /// <summary>Why the last change failed; the worker went back to what ran before. Null once a change succeeds.</summary>
+    public string? LastError { get; set; }
+
+    public DateTime UpdatedAt { get; set; }
+
+    public List<EnvironmentProcess> Processes { get; set; } = [];
+}
+
+/// <summary>
+/// A long-running process of a project's environment (a dev server, an API):
+/// the worker starts it in the environment's folder, and again after every
+/// switch to another ref or a restart of the worker.
+/// </summary>
+public sealed class EnvironmentProcess
+{
+    public const int NameMaxLength = 60;
+    public const int CommandMaxLength = 2000;
+    public const int DirectoryMaxLength = 300;
+
+    public Guid Id { get; set; }
+    public Guid ProjectId { get; set; }
+
+    /// <summary>Unique in the environment, ignoring case.</summary>
+    public required string Name { get; set; }
+
+    /// <summary>A shell command line.</summary>
+    public required string Command { get; set; }
+
+    /// <summary>Where it runs, relative to the environment's folder: "." for the folder itself, "ui" for a repository.</summary>
+    public required string Directory { get; set; }
+
+    public DateTime CreatedAt { get; set; }
 }
 
 /// <summary>
@@ -268,6 +332,9 @@ public sealed class SessionMessage
     /// <summary>What the agent did along the way, one line each.</summary>
     public List<string> Steps { get; set; } = [];
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>The files that went with it.</summary>
+    public List<Attachment> Attachments { get; set; } = [];
 }
 
 public enum GoalStatus
@@ -303,4 +370,51 @@ public sealed class Goal
 
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// A file someone attached to a message: an image to look at, a log, a PDF.
+/// It is uploaded first, to a project, and stays the uploader's alone until
+/// it goes with a message (<see cref="MessageId"/>); from then on everyone in
+/// the project sees it, and the worker that runs the session gets it. Its
+/// bytes are in <see cref="AttachmentContent"/>, so a list never loads them.
+/// </summary>
+public sealed class Attachment
+{
+    public const int NameMaxLength = 120;
+    public const int ContentTypeMaxLength = 100;
+
+    public Guid Id { get; set; }
+    public Guid ProjectId { get; set; }
+
+    /// <summary>Who uploaded it, themselves or through an AI (<see cref="UploadedByClient"/>).</summary>
+    public Guid UploadedByUserId { get; set; }
+    public string? UploadedByClient { get; set; }
+
+    /// <summary>The session and message it went with; null while it waits to be sent.</summary>
+    public Guid? SessionId { get; set; }
+    public long? MessageId { get; set; }
+
+    /// <summary>Its place among the message's files, as they were given.</summary>
+    public int Position { get; set; }
+
+    /// <summary>A safe file name: no folders, no characters a file system refuses (see Attachments.SafeName).</summary>
+    public required string Name { get; set; }
+
+    /// <summary>For an image, what its bytes are (sniffed), never only what the uploader said.</summary>
+    public required string ContentType { get; set; }
+    public long Size { get; set; }
+
+    /// <summary>A PNG, JPEG, GIF or WebP by its bytes: shown inline, and read as an image by the agent.</summary>
+    public bool IsImage { get; set; }
+
+    /// <summary>SHA-256 of the bytes, which the worker checks what it downloaded against.</summary>
+    public required byte[] Sha256 { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public sealed class AttachmentContent
+{
+    public Guid AttachmentId { get; set; }
+    public required byte[] Data { get; set; }
 }

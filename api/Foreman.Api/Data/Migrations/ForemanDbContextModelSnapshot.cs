@@ -136,6 +136,82 @@ namespace Foreman.Api.Data.Migrations
                     b.ToTable("AgentSessions");
                 });
 
+            modelBuilder.Entity("Foreman.Api.Data.Attachment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsImage")
+                        .HasColumnType("boolean");
+
+                    b.Property<long?>("MessageId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("UploadedByClient")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("UploadedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MessageId");
+
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("SessionId");
+
+                    b.HasIndex("UploadedByUserId", "MessageId");
+
+                    b.ToTable("Attachments");
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.AttachmentContent", b =>
+                {
+                    b.Property<Guid>("AttachmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("AttachmentId");
+
+                    b.ToTable("AttachmentContents");
+                });
+
             modelBuilder.Entity("Foreman.Api.Data.AuditEvent", b =>
                 {
                     b.Property<long>("Id")
@@ -208,6 +284,40 @@ namespace Foreman.Api.Data.Migrations
                     b.HasIndex("WorkerId");
 
                     b.ToTable("Checkouts");
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.EnvironmentProcess", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Command")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Directory")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId");
+
+                    b.ToTable("EnvironmentProcesses");
                 });
 
             modelBuilder.Entity("Foreman.Api.Data.ExternalLogin", b =>
@@ -416,6 +526,31 @@ namespace Foreman.Api.Data.Migrations
                     b.ToTable("Projects");
                 });
 
+            modelBuilder.Entity("Foreman.Api.Data.ProjectEnvironment", b =>
+                {
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Generation")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ProjectId");
+
+                    b.HasIndex("WorkerId");
+
+                    b.ToTable("ProjectEnvironments");
+                });
+
             modelBuilder.Entity("Foreman.Api.Data.ProjectMember", b =>
                 {
                     b.Property<Guid>("ProjectId")
@@ -460,6 +595,10 @@ namespace Foreman.Api.Data.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EnvironmentRef")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -736,6 +875,40 @@ namespace Foreman.Api.Data.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 
+            modelBuilder.Entity("Foreman.Api.Data.Attachment", b =>
+                {
+                    b.HasOne("Foreman.Api.Data.SessionMessage", null)
+                        .WithMany("Attachments")
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("Foreman.Api.Data.Project", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Foreman.Api.Data.AgentSession", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("Foreman.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("UploadedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.AttachmentContent", b =>
+                {
+                    b.HasOne("Foreman.Api.Data.Attachment", null)
+                        .WithOne()
+                        .HasForeignKey("Foreman.Api.Data.AttachmentContent", "AttachmentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Foreman.Api.Data.Checkout", b =>
                 {
                     b.HasOne("Foreman.Api.Data.Project", null)
@@ -747,6 +920,15 @@ namespace Foreman.Api.Data.Migrations
                     b.HasOne("Foreman.Api.Data.Worker", null)
                         .WithMany()
                         .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.EnvironmentProcess", b =>
+                {
+                    b.HasOne("Foreman.Api.Data.ProjectEnvironment", null)
+                        .WithMany("Processes")
+                        .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
@@ -816,6 +998,20 @@ namespace Foreman.Api.Data.Migrations
                         .HasForeignKey("OwnerUserId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.ProjectEnvironment", b =>
+                {
+                    b.HasOne("Foreman.Api.Data.Project", null)
+                        .WithOne()
+                        .HasForeignKey("Foreman.Api.Data.ProjectEnvironment", "ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Foreman.Api.Data.Worker", null)
+                        .WithMany()
+                        .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("Foreman.Api.Data.ProjectMember", b =>
@@ -911,6 +1107,16 @@ namespace Foreman.Api.Data.Migrations
                     b.Navigation("Members");
 
                     b.Navigation("Repositories");
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.SessionMessage", b =>
+                {
+                    b.Navigation("Attachments");
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.ProjectEnvironment", b =>
+                {
+                    b.Navigation("Processes");
                 });
 
             modelBuilder.Entity("Foreman.Api.Data.User", b =>

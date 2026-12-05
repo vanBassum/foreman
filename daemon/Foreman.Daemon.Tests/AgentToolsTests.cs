@@ -12,13 +12,55 @@ public sealed class AgentToolsTests : IAsyncLifetime
 {
     private readonly string _work = Directory.CreateTempSubdirectory("foreman-tools-").FullName;
     private readonly DevProcesses _processes = new(NullLogger<DevProcesses>.Instance);
+    private EnvironmentRunner _runner = null!;
     private AgentToolServer _server = null!;
     private readonly HttpClient _http = new();
+    private readonly Guid _project = Guid.NewGuid();
+    private readonly List<EnvironmentProcessSpec> _environment = [];
+    private int _generation;
+    private string? _ranRef = "unset";
 
     public async Task InitializeAsync()
     {
-        _server = new AgentToolServer(_processes, new DaemonOptions { WorkDirectory = _work }, new ForemanClient(new HttpClient()), NullLogger<AgentToolServer>.Instance);
+        var options = new DaemonOptions { WorkDirectory = _work };
+        _runner = new EnvironmentRunner(new SessionFolders(options, NullLogger<SessionFolders>.Instance), _processes, NullLogger<EnvironmentRunner>.Instance)
+        {
+            HealthWindow = TimeSpan.FromSeconds(1),
+        };
+        var foreman = new ForemanClient(new HttpClient(new FakeForeman(this)) { BaseAddress = new Uri("http://foreman.test") });
+        _server = new AgentToolServer(_processes, _runner, options, foreman, NullLogger<AgentToolServer>.Instance);
         await _server.StartAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Foreman, as far as the tools need it: a process the agent adds to the
+    /// environment, or a ref it asks for, makes a new generation, which the
+    /// next poll brings to this worker; here at once.
+    /// </summary>
+    private sealed class FakeForeman(AgentToolsTests test) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!;
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/environment/processes"))
+            {
+                var name = body["name"]!.GetValue<string>();
+                test._environment.RemoveAll(p => p.Name == name);
+                test._environment.Add(new EnvironmentProcessSpec(name, body["command"]!.GetValue<string>(), body["directory"]?.GetValue<string>() ?? "."));
+            }
+            else if (path.EndsWith("/environment/run"))
+                test._ranRef = body["ref"]?.GetValue<string>();
+            else
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+
+            var generation = ++test._generation;
+            test._runner.Sync([new EnvironmentSpec(test._project, "Demo", generation, [], test._environment.ToList())], CancellationToken.None);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { here = true, workerName = "here", generation }), Encoding.UTF8, "application/json"),
+            };
+        }
     }
 
     public async Task DisposeAsync()
@@ -60,20 +102,19 @@ public sealed class AgentToolsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_turn_starts_a_dev_server_through_the_tools_and_its_token_dies_with_the_turn()
+    public async Task A_turn_adds_a_dev_server_to_the_environment_runs_its_branch_and_its_token_dies_with_the_turn()
     {
         var session = Guid.NewGuid();
-        var project = Guid.NewGuid();
         var folder = Directory.CreateDirectory(Path.Combine(_work, "s1")).FullName;
-        var main = Directory.CreateDirectory(Path.Combine(_work, "main")).FullName;
+        var main = Path.Combine(_work, "demo", SessionFolders.ProjectFolderName);
         string url, token;
-        using (var tools = _server.Open(new AgentTurn(session, project, folder, _ => Task.FromResult(main))))
+        using (var tools = _server.Open(new AgentTurn(session, _project, folder)))
         {
             (url, token) = Read(tools);
 
             var list = await Call(url, token, "tools/list");
             var names = list.Result!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>()).ToHashSet();
-            Assert.Superset(new HashSet<string> { "start_process", "stop_process", "restart_process", "list_processes", "process_output" }, names);
+            Assert.Superset(new HashSet<string> { "start_process", "stop_process", "restart_process", "list_processes", "process_output", "run_in_environment" }, names);
 
             var command = OperatingSystem.IsWindows()
                 ? "echo   Local:   http://localhost:5197/ && ping -n 60 127.0.0.1 >nul"
@@ -83,23 +124,33 @@ public sealed class AgentToolsTests : IAsyncLifetime
             Assert.Contains("http://localhost:5197/", text);
             Assert.Contains("running", text);
 
-            // By default in the project's folder, for every session of the project.
-            var process = Assert.Single(_processes.List(project));
-            Assert.Equal(main, process.Directory);
+            // By default a process of the project's environment, in its folder, for every session of the project.
+            var process = Assert.Single(_processes.List(_project));
+            Assert.Equal(Path.GetFullPath(main), process.Directory);
             Assert.Null(process.SessionId);
+            Assert.Equal("ui", Assert.Single(_environment).Name);
 
-            // In the session's own folder when asked.
-            var own = await Call(url, token, "tools/call", new { name = "start_process", arguments = new { name = "branch", command = "echo hi", folder = "session" } });
+            // In the session's own folder when asked, beside the environment's.
+            var own = await Call(url, token, "tools/call", new { name = "start_process", arguments = new { name = "ui", command = "echo hi", folder = "session" } });
             Assert.Contains("\"session\"", own.Result!["content"]![0]!["text"]!.GetValue<string>());
-            var branch = _processes.Find(project, "branch")!;
+            var branch = _processes.Find(_project, session, "ui")!;
             Assert.Equal((folder, (Guid?)session), (branch.Directory, branch.SessionId));
+            Assert.Same(process, _processes.Find(_project, null, "ui"));
 
             // Outside its folder: refused, as a tool error the agent reads.
-            var outside = await Call(url, token, "tools/call", new { name = "start_process", arguments = new { name = "x", command = "echo", directory = ".." } });
+            var outside = await Call(url, token, "tools/call", new { name = "start_process", arguments = new { name = "x", command = "echo", directory = "..", folder = "session" } });
             Assert.True(outside.Result!["isError"]!.GetValue<bool>());
 
+            // The environment runs the session's branch: Foreman picks the branch, the worker switches and reports.
+            var ran = await Call(url, token, "tools/call", new { name = "run_in_environment", arguments = new { } });
+            Assert.Null(_ranRef);
+            Assert.Contains("running", ran.Result!["content"]![0]!["text"]!.GetValue<string>());
+
+            // Its own first, by name.
             await Call(url, token, "tools/call", new { name = "stop_process", arguments = new { name = "ui" } });
-            Assert.Equal(DevProcessStatus.Stopped, process.Status);
+            for (var i = 0; i < 100 && branch.Status == DevProcessStatus.Running; i++) await Task.Delay(50);
+            Assert.NotEqual(DevProcessStatus.Running, branch.Status);
+            Assert.Equal(DevProcessStatus.Running, _processes.Find(_project, null, "ui")!.Status);
         }
 
         Assert.False(File.Exists(Path.Combine(_work, ".foreman", "mcp", $"{session:N}.json")));

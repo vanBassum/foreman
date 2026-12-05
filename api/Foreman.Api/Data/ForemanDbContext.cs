@@ -26,6 +26,10 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<AgentSession> AgentSessions => Set<AgentSession>();
     public DbSet<SessionMessage> SessionMessages => Set<SessionMessage>();
     public DbSet<Goal> Goals => Set<Goal>();
+    public DbSet<Attachment> Attachments => Set<Attachment>();
+    public DbSet<AttachmentContent> AttachmentContents => Set<AttachmentContent>();
+    public DbSet<ProjectEnvironment> ProjectEnvironments => Set<ProjectEnvironment>();
+    public DbSet<EnvironmentProcess> EnvironmentProcesses => Set<EnvironmentProcess>();
 
     /// <summary>ASP.NET Core Data Protection keys (encrypt the session cookie). Shared by every API instance.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -128,7 +132,27 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
         {
             e.Property(r => r.Name).HasMaxLength(Repository.NameMaxLength);
             e.Property(r => r.Url).HasMaxLength(Repository.UrlMaxLength);
+            e.Property(r => r.EnvironmentRef).HasMaxLength(Checkout.BranchMaxLength);
             e.HasIndex(r => r.ProjectId);
+        });
+
+        b.Entity<ProjectEnvironment>(e =>
+        {
+            e.HasKey(x => x.ProjectId);
+            e.Property(x => x.LastError).HasMaxLength(ProjectEnvironment.ErrorMaxLength);
+            e.HasIndex(x => x.WorkerId);
+            e.HasOne<Project>().WithOne().HasForeignKey<ProjectEnvironment>(x => x.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            // A worker that goes leaves the environment without a place to run.
+            e.HasOne<Worker>().WithMany().HasForeignKey(x => x.WorkerId).OnDelete(DeleteBehavior.SetNull);
+            e.HasMany(x => x.Processes).WithOne().HasForeignKey(p => p.ProjectId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<EnvironmentProcess>(e =>
+        {
+            e.Property(p => p.Name).HasMaxLength(EnvironmentProcess.NameMaxLength);
+            e.Property(p => p.Command).HasMaxLength(EnvironmentProcess.CommandMaxLength);
+            e.Property(p => p.Directory).HasMaxLength(EnvironmentProcess.DirectoryMaxLength);
+            e.HasIndex(p => p.ProjectId);
         });
 
         b.Entity<WorkerPairing>(e =>
@@ -206,6 +230,28 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             e.Property(m => m.Text).HasMaxLength(SessionMessage.TextMaxLength);
             e.HasIndex(m => new { m.SessionId, m.Id });
             e.HasOne<User>().WithMany().HasForeignKey(m => m.AuthorUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasMany(m => m.Attachments).WithOne().HasForeignKey(a => a.MessageId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<Attachment>(e =>
+        {
+            e.Property(a => a.Name).HasMaxLength(Attachment.NameMaxLength);
+            e.Property(a => a.ContentType).HasMaxLength(Attachment.ContentTypeMaxLength);
+            e.Property(a => a.UploadedByClient).HasMaxLength(McpClient.NameMaxLength);
+            e.Property(a => a.Sha256).HasMaxLength(32);
+            e.HasIndex(a => a.MessageId);
+            e.HasIndex(a => new { a.UploadedByUserId, a.MessageId });
+            // Gone with the project, and with the session (its messages take theirs along).
+            e.HasOne<Project>().WithMany().HasForeignKey(a => a.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<AgentSession>().WithMany().HasForeignKey(a => a.SessionId).OnDelete(DeleteBehavior.Cascade);
+            // Users are blocked, never deleted.
+            e.HasOne<User>().WithMany().HasForeignKey(a => a.UploadedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        b.Entity<AttachmentContent>(e =>
+        {
+            e.HasKey(c => c.AttachmentId);
+            e.HasOne<Attachment>().WithOne().HasForeignKey<AttachmentContent>(c => c.AttachmentId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

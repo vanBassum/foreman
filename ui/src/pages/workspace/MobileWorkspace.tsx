@@ -19,15 +19,12 @@ import type { TranslationKey } from "@/i18n"
 import type { Session } from "./model"
 import { StatusBadge, StatusDot } from "./SessionBits"
 import { SessionView } from "./SessionView"
-import { ProjectApps } from "./SessionDetails"
 import {
   ALL,
   Files,
   OfSession,
-  ProjectSelect,
   Terminals,
-  useProjectChoice,
-  useProjectProcesses,
+  useSessionProcesses,
   WorkerSelect,
 } from "./ToolPanel"
 import { useWorkspace } from "./WorkspaceProvider"
@@ -35,14 +32,14 @@ import { useWorkspace } from "./WorkspaceProvider"
 /* -------------------------------------------------------------------------- */
 /*  The workspace on a phone: no panes side by side and no panel below, but  */
 /*  one session at a time. A bar names it and switches to another; tabs      */
-/*  below give the conversation, its apps, the terminals, the files and the  */
-/*  session's details each the whole screen.                                 */
+/*  below give the conversation, the session's own terminals, the files and  */
+/*  its details (its apps among them) each the whole screen. The project's   */
+/*  apps run in its environment, reached from the sidebar.                   */
 /* -------------------------------------------------------------------------- */
 
-type Tab = "chat" | "apps" | "terminal" | "files" | "info"
+type Tab = "chat" | "terminal" | "files" | "info"
 const TABS: { id: Tab; label: TranslationKey }[] = [
   { id: "chat", label: "tools.chat" },
-  { id: "apps", label: "tools.apps" },
   { id: "terminal", label: "tools.terminal" },
   { id: "files", label: "tools.files" },
   { id: "info", label: "tools.info" },
@@ -119,33 +116,12 @@ function SessionSwitcher({ active }: { active: Session | undefined }) {
   )
 }
 
-/** Terminals and files: a worker to choose above them. */
-/** Apps and terminals of a project: the active session's, unless another is picked. */
-function PerProject({
-  tab,
-  front,
-}: {
-  tab: "apps" | "terminal"
-  front: Session | undefined
-}) {
-  const choice = useProjectChoice(front)
-  const processes = useProjectProcesses(choice.projectId)
-  return (
-    <>
-      <div className="flex shrink-0 justify-end border-b px-2 py-1.5">
-        <ProjectSelect choice={choice} className="h-8 w-full" />
-      </div>
-      <div className="min-h-0 flex-1">
-        {tab === "terminal" ? (
-          <Terminals processes={processes} />
-        ) : (
-          <ProjectApps projectId={choice.projectId} front={front} />
-        )}
-      </div>
-    </>
-  )
+/** The processes the session runs of its own. */
+function OwnTerminals({ session }: { session: Session }) {
+  return <Terminals processes={useSessionProcesses(session)} />
 }
 
+/** Files: a worker to choose above them. */
 function PerWorker() {
   const [workerId, setWorkerId] = useState(ALL)
   return (
@@ -204,11 +180,8 @@ export function MobileWorkspace() {
           <TabsContent value="chat" forceMount className={PANEL}>
             {active ? <SessionView session={active} header={false} /> : none}
           </TabsContent>
-          <TabsContent value="apps" className={PANEL}>
-            <PerProject tab="apps" front={active} />
-          </TabsContent>
           <TabsContent value="terminal" className={PANEL}>
-            <PerProject tab="terminal" front={active} />
+            {active ? <OwnTerminals session={active} /> : none}
           </TabsContent>
           <TabsContent value="files" className={PANEL}>
             <PerWorker />

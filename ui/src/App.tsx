@@ -1,6 +1,6 @@
 import { Suspense, lazy } from "react"
 import { useTranslation } from "react-i18next"
-import { Navigate, Route, Routes } from "react-router-dom"
+import { Navigate, Route, Routes, useParams } from "react-router-dom"
 import { Toaster } from "sonner"
 
 import { AppShell } from "@/components/shell/AppShell"
@@ -11,13 +11,25 @@ const LoginPage = lazy(() => import("./pages/LoginPage"))
 const ConnectPage = lazy(() => import("./pages/ConnectPage"))
 const PairPage = lazy(() => import("./pages/PairPage"))
 const WorkspacePage = lazy(() => import("./pages/workspace/WorkspacePage"))
-const ProjectPage = lazy(() => import("./pages/workspace/ProjectPage"))
+const ProjectsOverview = lazy(() => import("./pages/projects/ProjectsOverview"))
+const ProjectLayout = lazy(() => import("./pages/projects/ProjectLayout"))
+const ProjectOverview = lazy(() => import("./pages/projects/ProjectOverview"))
+const ProjectRepositories = lazy(
+  () => import("./pages/projects/ProjectRepositories")
+)
+const ProjectPeople = lazy(() => import("./pages/projects/ProjectPeople"))
+const EnvironmentPage = lazy(() => import("./pages/workspace/EnvironmentPage"))
 const SettingsLayout = lazy(() => import("./pages/settings/SettingsLayout"))
 const SettingsIndex = lazy(() => import("./pages/settings/SettingsIndex"))
 const UsersPage = lazy(() => import("./pages/settings/UsersPage"))
 const AiPage = lazy(() => import("./pages/settings/AiPage"))
-const ProjectsPage = lazy(() => import("./pages/settings/ProjectsPage"))
 const WorkersPage = lazy(() => import("./pages/settings/WorkersPage"))
+
+/** A part of a project that does not exist: its overview instead. */
+function ProjectIndexRedirect() {
+  const { projectId = "" } = useParams()
+  return <Navigate to={`/projects/${projectId}`} replace />
+}
 
 export default function App() {
   const { t } = useTranslation()
@@ -61,13 +73,27 @@ export default function App() {
             }
           >
             <Route path="/" element={<WorkspacePage />} />
-            <Route path="/projects/:projectId" element={<ProjectPage />} />
+
+            {/* Projects: the overview of all, and one workspace per project
+                with its parts as tabs. Everything about a project is here. */}
+            <Route path="/projects" element={<ProjectsOverview />} />
+            <Route path="/projects/:projectId" element={<ProjectLayout />}>
+              <Route index element={<ProjectOverview />} />
+              <Route path="repositories" element={<ProjectRepositories />} />
+              <Route path="people" element={<ProjectPeople />} />
+              <Route path="environment" element={<EnvironmentPage />} />
+              <Route path="*" element={<ProjectIndexRedirect />} />
+            </Route>
 
             {/* Settings: one screen, a section per subject. Sections are
                 listed in SettingsLayout (SETTINGS_SECTIONS). */}
             <Route path="/settings" element={<SettingsLayout />}>
               <Route index element={<SettingsIndex />} />
-              <Route path="projects" element={<ProjectsPage />} />
+              {/* Projects moved out of the settings: old links land on the overview. */}
+              <Route
+                path="projects/*"
+                element={<Navigate to="/projects" replace />}
+              />
               <Route path="workers" element={<WorkersPage />} />
               <Route path="ai" element={<AiPage />} />
               <Route
