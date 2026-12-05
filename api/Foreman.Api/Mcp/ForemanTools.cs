@@ -42,12 +42,16 @@ public sealed record AppLinkDto(string Url, int Port, DateTimeOffset ExpiresAt);
 
 public sealed record ProcessOutputDto(Guid Id, string Name, ProcessStatus Status, IReadOnlyList<string> Lines);
 
-/// <summary>A worker with what is on it: working folders, processes, and the sessions not yet done.</summary>
+/// <summary>
+/// A worker with what is on it: working folders, processes, the sessions not
+/// yet done, and its slots (how many sessions it runs at once, and runs now).
+/// </summary>
 public sealed record WorkerDetailDto(
     WorkerDto Worker,
     IReadOnlyList<CheckoutDto> Checkouts,
     IReadOnlyList<ProcessInfoDto> Processes,
-    IReadOnlyList<SessionDto> ActiveSessions);
+    IReadOnlyList<SessionDto> ActiveSessions,
+    WorkerSlotsDto? Slots = null);
 
 /// <summary>
 /// How many sessions may run on a worker at once. <see cref="Limit"/> is what
@@ -95,6 +99,7 @@ public sealed record ChatGptFile(
 public sealed class ForemanTools(
     IHttpContextAccessor http,
     WorkspaceService workspace,
+    QueueDiagnostics queue,
     IOptions<AuthSettings> auth,
     Forwarding.Forwarding forwarding,
     UploadLinks uploadLinks,
@@ -116,6 +121,7 @@ public sealed class ForemanTools(
         "Claude Code compacts the conversation when it reaches the limit. " +
         "list_models gives the choices; pick them in start_session (model, effort, contextLimit) or change them for a session's next turn with set_session_model. " +
         "How many sessions run at once on a worker is its limit (get_worker_limit, set_worker_limit); more stay queued until a place frees up. " +
+        "A session that stays queued: queue_status says why (a full or offline worker, its place in line). " +
         "A project has one development environment (get_environment): its own folder on one worker, with each repository on a ref " +
         "and the project's apps running there as processes. It runs apart from the sessions and needs no agent: " +
         "run_in_environment has it run a session's branch, another branch or a commit, and the worker switches and restarts the processes itself; " +
@@ -334,7 +340,8 @@ public sealed class ForemanTools(
     public Task<List<WorkerDto>> ListWorkers(CancellationToken ct) => workspace.ListWorkers(Acting, ct);
 
     [McpServerTool(Name = "get_worker", ReadOnly = true),
-     Description("A worker with its working folders, its processes and the sessions on it that are not done.")]
+     Description("A worker with its working folders, its processes, the sessions on it that are not done, " +
+                 "and its slots: how many sessions it runs at once (capacity, as its daemon reported it at its last poll), how many run now, and how many are free.")]
     public Task<WorkerDetailDto> GetWorker(
         [Description("Worker id or name.")] string worker,
         CancellationToken ct = default) =>
@@ -347,7 +354,26 @@ public sealed class ForemanTools(
                 found,
                 await workspace.ListCheckouts(acting, found.Id, ct),
                 (await workspace.ListProcesses(acting, null, null, found.Id, ct)).Select(ToInfo).ToList(),
-                sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed)).ToList());
+                sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed)).ToList(),
+                queue.Slots(found.Id, sessions.Select(s => s.Id).ToHashSet()));
+        });
+
+    [McpServerTool(Name = "queue_status", ReadOnly = true),
+     Description("Why queued sessions wait, without changing anything. Per worker: its slots (capacity: how many sessions its daemon runs at once, " +
+                 "its Foreman:Capacity setting, 2 unless set, at most 8; running and free, as of its last poll every few seconds), " +
+                 "how many queued sessions it may take, and the scheduler's recent events there (sessions taken up, slots freed, sessions queued again). " +
+                 "Per queued session: the worker most likely to take it, its place in line there (1 is next; a worker takes the longest unchanged first, " +
+                 "so a message to a queued session puts it at the back), and the reason it waits: next_up (a slot is free, taken within seconds), " +
+                 "behind_others, worker_full (wait for a running session to end its turn), no_slot_report (the daemon has not polled lately), " +
+                 "worker_offline, or no_worker. The worker's own console log is not sent to Foreman.")]
+    public Task<QueueStatusDto> QueueStatus(
+        [Description("Worker id or name. Leave out for all the user's workers.")] string? worker = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            Guid? workerId = worker is null ? null : (await workspace.ResolveWorker(acting, worker, ct)).Id;
+            return await queue.Status(acting, workerId, ct);
         });
 
     [McpServerTool(Name = "rename_worker", Destructive = false), Description("Gives a worker a new name.")]

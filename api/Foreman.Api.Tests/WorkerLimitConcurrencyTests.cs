@@ -122,7 +122,7 @@ public sealed class WorkerLimitConcurrencyTests : IDisposable
         await using var db = Context();
         var audit = new AuditLog(db, new HttpContextAccessor(), TimeProvider.System, NullLogger<AuditLog>.Instance);
         var environments = new EnvironmentStore(db, TimeProvider.System, new WorkerEnvironments(TimeProvider.System));
-        return await new WorkerService(db, TimeProvider.System, audit, environments).Poll(workerId, WorkerService.MaxCapacity, [], CancellationToken.None);
+        return await new WorkerService(db, TimeProvider.System, audit, environments, new WorkerSlots(TimeProvider.System)).Poll(workerId, WorkerService.MaxCapacity, [], CancellationToken.None);
     }
 
     private async Task<List<AgentSession>> RunningOn(Guid workerId)

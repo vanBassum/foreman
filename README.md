@@ -70,6 +70,7 @@ The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI do on the user's beh
 - processes: `list_processes` (with a link per port to open the app in the user's browser), `app_link` (a 15-minute link the AI can fetch or browse itself, to test an app), `process_output`, `stop_process`, `restart_process`, `remove_process` (an environment's process is taken out of its list too)
 - attachments: `start_session` and `send_message` take files (see "Attachments" below), `import_file`, `upload_link`, `read_attachment`, `list_attachments`
 - environments: `get_environment` (refs, commits, processes and whether it runs), `run_in_environment` (a branch, commit or tag, or a session's branch; per repository or all), `set_environment_process`, `remove_environment_process`, `set_environment_worker`
+- `queue_status`: why queued sessions wait, read-only. Per worker its slots as its daemon last reported them, how many sessions wait for it and the scheduler's recent events there; per queued session its place in line and the reason (`next_up`, `behind_others`, `worker_full`, `no_slot_report`, `worker_offline`, `no_worker`)
 - `who_am_i`
 
 Pairing a worker stays with the person at the machine. What an AI does shows in the UI as done by that AI for that user.

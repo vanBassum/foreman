@@ -82,6 +82,8 @@ public static class WorkerEndpoints
         services.AddScoped<WorkerService>();
         services.AddSingleton<WorkerProcesses>();
         services.AddSingleton<WorkerEnvironments>();
+        services.AddSingleton<WorkerSlots>();
+        services.AddScoped<QueueDiagnostics>();
         services.AddSingleton<WorkerReleases>();
         services.AddSingleton<WorkerUsage>();
         services.AddSingleton<SessionStops>();

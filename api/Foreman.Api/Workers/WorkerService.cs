@@ -76,7 +76,7 @@ public sealed record PollResultDto(
 /// Pairing daemons with their owner, and the daemon's side of a session: taking
 /// queued sessions up, writing the agent's messages, and finishing a turn.
 /// </summary>
-public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit, EnvironmentStore environments)
+public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit, EnvironmentStore environments, WorkerSlots slots)
 {
     public static readonly TimeSpan PairingLifetime = TimeSpan.FromMinutes(10);
     public const int PairingPollSeconds = 3;
@@ -223,10 +223,13 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         await db.Workers.Where(w => w.Id == workerId)
             .ExecuteUpdateAsync(u => u.SetProperty(w => w.ReportedCapacity, reported), ct);
         var worker = await db.Workers.AsNoTracking().SingleAsync(w => w.Id == workerId, ct);
+        slots.Polled(workerId, reported, worker.MaxSessions ?? reported, runningIds);
 
-        await db.AgentSessions
-            .Where(s => s.WorkerId == workerId && s.Status == AgentSessionStatus.Running && !runningIds.Contains(s.Id))
-            .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, AgentSessionStatus.Queued), ct);
+        var lost = db.AgentSessions
+            .Where(s => s.WorkerId == workerId && s.Status == AgentSessionStatus.Running && !runningIds.Contains(s.Id));
+        foreach (var id in await lost.Select(s => s.Id).ToListAsync(ct))
+            slots.Note(workerId, "Queued this session again: the worker had it running, but its daemon no longer runs it (restarted, or the end of the turn was not reported).", id);
+        await lost.ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, AgentSessionStatus.Queued), ct);
 
         // What runs: what Foreman counts on it, or what the daemon still runs
         // (a turn Foreman took away, finishing), whichever is more.
@@ -240,18 +243,12 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             return new PollResultDto(worker.Id, worker.Name, jobs);
         }
 
-        var queued = await db.AgentSessions
-            .Where(s => s.Status == AgentSessionStatus.Queued
-                && !runningIds.Contains(s.Id)
-                && (s.WorkerId == workerId
-                    || (s.WorkerId == null && (s.StartedByUserId == worker.OwnerUserId
-                        || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))
-                && db.Projects.Any(p => p.Id == s.ProjectId
-                    && (p.OwnerUserId == worker.OwnerUserId || p.Members.Any(m => m.UserId == worker.OwnerUserId))))
+        var queued = await QueuedFor(db, workerId, worker.OwnerUserId)
+            .Where(s => !runningIds.Contains(s.Id))
             .Select(s => new { s.Id, s.UpdatedAt })
             .ToListAsync(ct);
 
-        foreach (var candidate in queued.OrderBy(s => s.UpdatedAt).Take(free))
+        foreach (var candidate in queued.OrderBy(s => s.UpdatedAt).ThenBy(s => s.Id).Take(free))
         {
             // Another worker may take it at the same moment: only one wins.
             var taken = await db.AgentSessions
@@ -260,11 +257,27 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                     .SetProperty(s => s.Status, AgentSessionStatus.Running)
                     .SetProperty(s => s.WorkerId, workerId)
                     .SetProperty(s => s.UpdatedAt, now), ct);
-            if (taken == 1) jobs.Add(await Job(candidate.Id, attachments, ct));
+            if (taken != 1) continue;
+            slots.Took(workerId, candidate.Id);
+            jobs.Add(await Job(candidate.Id, attachments, ct));
         }
         await transaction.CommitAsync(ct);
         return new PollResultDto(worker.Id, worker.Name, jobs);
     }
+
+    /// <summary>
+    /// The queued sessions a worker may take up, of whoever: those meant for
+    /// it, and those for any worker that its owner started or that are of a
+    /// project it is lent to, in projects its owner is in. It takes them
+    /// oldest change first (<see cref="AgentSession.UpdatedAt"/>, then id).
+    /// </summary>
+    public static IQueryable<AgentSession> QueuedFor(ForemanDbContext db, Guid workerId, Guid ownerUserId) =>
+        db.AgentSessions.Where(s => s.Status == AgentSessionStatus.Queued
+            && (s.WorkerId == workerId
+                || (s.WorkerId == null && (s.StartedByUserId == ownerUserId
+                    || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))
+            && db.Projects.Any(p => p.Id == s.ProjectId
+                && (p.OwnerUserId == ownerUserId || p.Members.Any(m => m.UserId == ownerUserId))));
 
     /// <param name="attachments">Whether the daemon receives attachments; an older one gets their names in the text instead, so the agent knows.</param>
     private async Task<WorkerJobDto> Job(Guid sessionId, bool attachments, CancellationToken ct)

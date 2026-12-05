@@ -180,7 +180,8 @@ public sealed partial class WorkspaceService(
     WorkerUsage usage,
     Forwarding.Forwarding forwarding,
     SessionStops stops,
-    EnvironmentStore environments)
+    EnvironmentStore environments,
+    WorkerSlots slots)
 {
     /// <summary>A worker counts as online this long after its last sign of life.</summary>
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(60);
@@ -683,6 +684,7 @@ public sealed partial class WorkspaceService(
         processes.Forget(worker.Id);
         usage.Forget(worker.Id);
         environments.Forget(worker.Id);
+        slots.Forget(worker.Id);
     }
 
     /// <summary>
