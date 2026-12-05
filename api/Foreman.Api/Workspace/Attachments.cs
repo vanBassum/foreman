@@ -10,6 +10,16 @@ namespace Foreman.Api.Workspace;
 /// <param name="Image">A PNG, JPEG, GIF or WebP by its bytes: the UI shows it, the agent reads it as an image.</param>
 public sealed record AttachmentDto(Guid Id, string Name, string ContentType, long Size, bool Image);
 
+/// <summary>
+/// A file of a session's message and where the worker puts it: <see cref="RelativePath"/>
+/// in the session's folder (the agent's working folder), <see cref="WorkerPath"/> the
+/// same on the worker once it has a folder for the session.
+/// </summary>
+/// <param name="HandledByAgent">The agent has had the message: the worker saved its files when that turn started.</param>
+public sealed record SessionAttachmentDto(
+    Guid Id, string Name, string ContentType, long Size, bool Image, string Sha256,
+    long MessageId, string RelativePath, string? WorkerPath, bool HandledByAgent);
+
 /// <summary>An attachment with its bytes, to serve or hand on.</summary>
 public sealed record AttachmentFile(AttachmentDto Attachment, byte[] Data);
 
@@ -113,6 +123,29 @@ public static partial class Attachments
         new(StatusCodes.Status413PayloadTooLarge, "attachment_too_large");
 
     public static AttachmentDto ToDto(Attachment a) => new(a.Id, a.Name, a.ContentType, a.Size, a.IsImage);
+
+    /// <summary>The daemon's folder for a session's files (SessionAttachments.FolderName).</summary>
+    public const string WorkerFolderName = ".attachments";
+
+    /// <summary>
+    /// The names a message's files get on the worker, in their order: as the
+    /// daemon names them (SessionAttachments.Unique), "a.png", then "a (2).png"
+    /// for a second file of the same name in the message, case aside.
+    /// </summary>
+    public static List<string> WorkerNames(IEnumerable<string> names)
+    {
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        foreach (var raw in names)
+        {
+            var name = SafeName(raw);
+            var candidate = name;
+            for (var n = 2; !taken.Add(candidate); n++)
+                candidate = $"{Path.GetFileNameWithoutExtension(name)} ({n}){Path.GetExtension(name)}";
+            result.Add(candidate);
+        }
+        return result;
+    }
 }
 
 public sealed partial class WorkspaceService
@@ -178,6 +211,41 @@ public sealed partial class WorkspaceService
             .Where(a => a.Id == id && a.UploadedByUserId == acting.UserId && a.MessageId == null)
             .ExecuteDeleteAsync(ct);
         if (deleted == 0) throw WorkspaceException.NotFound("attachment");
+    }
+
+    /// <summary>
+    /// The files of a session's messages, oldest first, each with where the
+    /// worker saves it: the session's folder on the worker, as it reported it,
+    /// then ".attachments/&lt;message&gt;/&lt;name&gt;", as the daemon lays it out.
+    /// </summary>
+    public async Task<List<SessionAttachmentDto>> ListSessionAttachments(Acting acting, Guid sessionId, CancellationToken ct)
+    {
+        var session = await FindSession(acting, sessionId, ct);
+        var folder = session.CheckoutId is { } checkoutId
+            ? await db.Checkouts.Where(c => c.Id == checkoutId).Select(c => c.Path).SingleOrDefaultAsync(ct)
+            : null;
+        // The worker's own separator: a Windows worker reports "C:\…".
+        var separator = folder is not null && folder.Contains('\\') && !folder.Contains('/') ? '\\' : '/';
+        var attachments = await db.Attachments.AsNoTracking()
+            .Where(a => a.SessionId == sessionId && a.MessageId != null)
+            .ToListAsync(ct);
+        var result = new List<SessionAttachmentDto>();
+        foreach (var message in attachments.GroupBy(a => a.MessageId!.Value).OrderBy(g => g.Key))
+        {
+            var files = message.OrderBy(a => a.Position).ToList();
+            var names = Attachments.WorkerNames(files.Select(a => a.Name));
+            for (var i = 0; i < files.Count; i++)
+            {
+                var a = files[i];
+                var parts = new[] { Attachments.WorkerFolderName, message.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), names[i] };
+                result.Add(new SessionAttachmentDto(
+                    a.Id, a.Name, a.ContentType, a.Size, a.IsImage, Convert.ToHexStringLower(a.Sha256), message.Key,
+                    string.Join('/', parts),
+                    folder is null ? null : folder.TrimEnd('/', '\\') + separator + string.Join(separator, parts),
+                    message.Key <= session.HandledThroughMessageId));
+            }
+        }
+        return result;
     }
 
     /// <summary>

@@ -733,6 +733,117 @@ public class McpTests : IDisposable
         Assert.Empty((await Tool(token, "list_sessions"))!.AsArray());
     }
 
+    private Task<HttpResponseMessage> Daemon(HttpMethod method, string path, string token, object? json = null)
+    {
+        var request = new HttpRequestMessage(method, path) { Content = json is null ? null : JsonContent.Create(json) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return _client.SendAsync(request);
+    }
+
+    /// <summary>A worker paired as the daemon does it, with its own token.</summary>
+    private async Task<string> Pair(Participant p)
+    {
+        var start = (await (await _client.PostAsJsonAsync("/api/worker/pair", new { name = "dev-01" })).Content.ReadFromJsonAsync<JsonObject>())!;
+        var allow = await _client.SendAsync(_factory.Request(HttpMethod.Post, $"/api/workers/pairing/{start["userCode"]!.GetValue<string>()}/allow", p.Cookie, json: new { }));
+        Assert.Equal(HttpStatusCode.NoContent, allow.StatusCode);
+        var paired = await _client.PostAsJsonAsync("/api/worker/pair/token", new { deviceCode = start["deviceCode"]!.GetValue<string>() });
+        return (await paired.Content.ReadFromJsonAsync<JsonObject>())!["token"]!.GetValue<string>();
+    }
+
+    [Fact]
+    public async Task Chatgpt_imports_a_generated_image_sends_it_and_finds_it_on_the_worker()
+    {
+        var ann = await Join("ann@example.com");
+        var token = await Connect(ann);
+        var worker = await Pair(ann);
+        await Tool(token, "create_project", new { name = "AssetFurnace" });
+        var tools = (await RpcResult(await McpPost(token, "tools/list")))["tools"]!.AsArray();
+        var importTool = tools.Single(t => t!["name"]!.GetValue<string>() == "import_file")!;
+        Assert.Equal(["files"], importTool["_meta"]!["openai/fileParams"]!.AsArray().Select(f => f!.GetValue<string>()));
+
+        // ChatGPT hands its image over as a file: Foreman downloads it once and keeps it, unsent.
+        const string chatGptUrl = "https://files.oaiusercontent.com/file-gen?sig=secret";
+        var imported = (await Tool(token, "import_file", new
+        {
+            project = "AssetFurnace",
+            files = new[] { new { download_url = chatGptUrl, file_id = "file-gen", mime_type = "image/png", file_name = "sprite.png" } },
+            attachments = new[] { new { name = "sprite.png", contentBase64 = Convert.ToBase64String(AttachmentTests.Png) } },
+        }))!.AsArray();
+        Assert.Equal([chatGptUrl], _fetcher.Asked);
+        Assert.Equal(["sprite.png", "sprite.png"], imported.Select(f => f!["name"]!.GetValue<string>()));
+        Assert.True(imported[0]!["image"]!.GetValue<bool>());
+        var ids = imported.Select(f => f!["id"]!.GetValue<Guid>()).ToArray();
+
+        // The AI looks at what it imported before sending; nobody else sees an unsent import.
+        var shown = (await RpcResult(await McpPost(token, "tools/call", new { name = "read_attachment", arguments = new { attachmentId = ids[0] } })))["content"]!.AsArray();
+        Assert.Equal("image", shown[1]!["type"]!.GetValue<string>());
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("attachment_not_found", await ToolError(bobs, "read_attachment", new { attachmentId = ids[0] }));
+
+        var session = (await Tool(token, "start_session", new
+        {
+            project = "AssetFurnace",
+            message = "Put the sprites in the asset folder.",
+            attachments = ids.Select(id => new { attachmentId = id }).ToArray(),
+        }))!;
+        var sessionId = session["id"]!.GetValue<Guid>();
+
+        // Before a worker has the session: where in its folder, not yet where on the machine.
+        var before = (await Tool(token, "list_attachments", new { sessionId }))!.AsArray();
+        Assert.Equal(2, before.Count);
+        Assert.Null(before[0]!["workerPath"]);
+        Assert.False(before[0]!["handledByAgent"]!.GetValue<bool>());
+
+        // The worker takes the session up, says where its folder is, and downloads both files.
+        var poll = (await (await Daemon(HttpMethod.Post, "/api/worker/poll", worker, new { capacity = 1, features = new[] { "attachments" } }))
+            .Content.ReadFromJsonAsync<JsonObject>())!;
+        var message = poll["jobs"]![0]!["messages"]![0]!;
+        var messageId = message["id"]!.GetValue<long>();
+        var jobFiles = message["attachments"]!.AsArray();
+        Assert.Equal(ids, jobFiles.Select(f => f!["id"]!.GetValue<Guid>()));
+        Assert.Equal(HttpStatusCode.OK, (await Daemon(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/checkout", worker,
+            new { path = @"C:\work\AssetFurnace\s1\", branch = "foreman/s1" })).StatusCode);
+        foreach (var f in jobFiles)
+        {
+            var download = await Daemon(HttpMethod.Get, $"/api/worker/attachments/{f!["id"]!.GetValue<Guid>()}", worker);
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+            Assert.Equal(f["sha256"]!.GetValue<string>(), Convert.ToHexStringLower(SHA256.HashData(await download.Content.ReadAsByteArrayAsync())));
+        }
+        await Daemon(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/finish", worker, new { handledThrough = messageId, failed = false });
+
+        // Where they are on the worker, named as the daemon names them.
+        var listed = (await Tool(token, "list_attachments", new { sessionId }))!.AsArray();
+        Assert.Equal(
+            [$".attachments/{messageId}/sprite.png", $".attachments/{messageId}/sprite (2).png"],
+            listed.Select(f => f!["relativePath"]!.GetValue<string>()));
+        Assert.Equal(
+            [$@"C:\work\AssetFurnace\s1\.attachments\{messageId}\sprite.png", $@"C:\work\AssetFurnace\s1\.attachments\{messageId}\sprite (2).png"],
+            listed.Select(f => f!["workerPath"]!.GetValue<string>()));
+        Assert.All(listed, f => Assert.True(f!["handledByAgent"]!.GetValue<bool>()));
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(AttachmentTests.Png)), listed[0]!["sha256"]!.GetValue<string>());
+
+        // Someone outside the project sees nothing of it.
+        Assert.Contains("session_not_found", await ToolError(bobs, "list_attachments", new { sessionId }));
+    }
+
+    [Fact]
+    public async Task Import_refuses_a_sandbox_path_and_says_how_a_generated_image_gets_through()
+    {
+        var token = await Connect(await Join("ann@example.com"));
+        await Tool(token, "create_project", new { name = "AssetFurnace" });
+
+        var error = await ToolError(token, "import_file",
+            new { project = "AssetFurnace", files = new[] { new { download_url = "/mnt/data/sprite.png", file_id = "file-gen" } } });
+        Assert.Contains("local_path_not_supported", error);
+        Assert.Contains("attach it to the chat", error);
+        Assert.Contains("attachment_invalid", await ToolError(token, "import_file", new { project = "AssetFurnace" }));
+        Assert.Contains("attachment_invalid", await ToolError(token, "import_file",
+            new { project = "AssetFurnace", attachments = new[] { new { attachmentId = Guid.NewGuid() } } }));
+        Assert.Contains("project_not_found", await ToolError(await Connect(await Join("bob@example.com")), "import_file",
+            new { project = "AssetFurnace", attachments = new[] { new { name = "a.txt", contentBase64 = "YQ==" } } }));
+        Assert.Empty(_fetcher.Asked);
+    }
+
     [Fact]
     public async Task An_ai_with_a_shell_uploads_through_a_link_and_sends_the_id()
     {

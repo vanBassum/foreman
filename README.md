@@ -68,7 +68,7 @@ The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI do on the user's beh
 - goals: `list_goals` (by project, status or text), `get_goal` (with its sessions), `create_goal`, `update_goal`, `delete_goal`, `link_session_to_goal`, `unlink_session_from_goal`
 - sessions: `list_sessions` (the active ones, or the archived ones), `get_session`, `start_session` (optionally on one worker, towards one goal), `send_message` (also resumes an idle or failed session), `answer_session`, `stop_session` (ends the agent; what was asked until then will not run), `archive_session` and `restore_session` (out of the active list and back; a new message also brings it back), `delete_session` (by whoever started it or the project's owner, not while it runs)
 - processes: `list_processes` (with a link per port to open the app in the user's browser), `app_link` (a 15-minute link the AI can fetch or browse itself, to test an app), `process_output`, `stop_process`, `restart_process`, `remove_process`
-- attachments: `start_session` and `send_message` take files (see "Attachments" below), `upload_link`, `read_attachment`
+- attachments: `start_session` and `send_message` take files (see "Attachments" below), `import_file`, `upload_link`, `read_attachment`, `list_attachments`
 - `who_am_i`
 
 Pairing a worker stays with the person at the machine. What an AI does shows in the UI as done by that AI for that user.
@@ -108,6 +108,8 @@ A message (the first of a session, or a later one) can carry files: screenshots,
   - `{"contentBase64": "…", "name": "error.log", "contentType": "text/plain"}`: a small file inline, at most 5 MB.
   - `{"attachmentId": "…"}`: an upload through `upload_link`, for an AI that can run `curl` or a script. `upload_link(project)` gives a URL that works for 15 minutes without any other sign-in; it only adds unsent uploads for that user and project.
 - `read_attachment(attachmentId)`: a file of a session's message (`get_session` lists them per message): an image up to 5 MB as an image, text up to 256 KB as text, anything else described.
+- `import_file(project, files?, attachments?)`: takes files in ahead of a message, with the same `files` (ChatGPT) and `attachments` (`url`, `contentBase64`) as above, and answers each with an attachment id. The AI can look at it with `read_attachment` (an unsent import is the uploader's alone) and then send it by `{"attachmentId": …}`. Unsent imports go after 24 hours, as any upload.
+- `list_attachments(sessionId)`: the files of a session's messages, oldest first, each with its `sha256` and where it is on the worker: `relativePath` in the session's folder (`.attachments/<message>/<name>`, the agent's working folder) and `workerPath`, the full path once a worker has a folder for the session (null before). Names are the daemon's: a second `sprite.png` in one message is `sprite (2).png`. `handledByAgent` says the turn with that message has run; the worker saves a message's files when that turn starts. The path is worked out from what the worker reported and how the daemon lays files out; Foreman is not told that each download succeeded (a failed one is reported to the agent, in its turn).
 
 Examples:
 
@@ -127,6 +129,19 @@ Examples:
 curl -F "file=@screenshot.png" "$URL"   # → {"id": "…", "name": "screenshot.png", …}
 # then: send_message with "attachments": [{"attachmentId": "<id>"}]
 ```
+
+What ChatGPT can actually hand over, and what takes the user:
+
+| Source | Route | Works |
+| --- | --- | --- |
+| A file the user attached to the chat | `files` in `import_file`, `start_session`, `send_message` | Yes: ChatGPT gives a temporary `download_url` Foreman fetches. |
+| An image ChatGPT generated (image generation, or `/mnt/data/…` from its Python sandbox) | `files` as well | Only when ChatGPT turns it into a file with a `download_url`. That is not documented by OpenAI and does not always happen: often it passes the sandbox path, which Foreman refuses with `local_path_not_supported` and the hint below. |
+| A sandbox path, `sandbox:/…`, `C:\…` | — | Never: Foreman cannot reach it. |
+| Inline base64 | `attachments[].contentBase64`, at most 5 MB | Technically, but the model has to write out every byte as tool arguments: fine for a log, impractical for a generated PNG of a few MB. |
+| `upload_link` + `curl` | | Not from ChatGPT: its sandbox has no network. For Claude Code, Codex and other AIs with a shell. |
+| Manual | The user downloads the image and attaches it to the ChatGPT chat (then `files` works), or adds it to a message in Foreman's UI | Always. |
+
+So for AssetFurnace: ask ChatGPT to pass the generated image to `import_file` (or straight to `send_message`) in `files`; if it answers `local_path_not_supported`, download the image, attach it to the chat, and ask again. `list_attachments` then tells where the worker saved it.
 
 Not supported: Claude.ai's own file upload to MCP tools (an experimental extension of a later MCP revision, for listed connectors; the C# MCP SDK has no support for it yet). In Claude.ai, pass a URL, inline content or an `upload_link` upload.
 

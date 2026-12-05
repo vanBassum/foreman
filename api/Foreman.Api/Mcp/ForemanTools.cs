@@ -69,7 +69,7 @@ public sealed record WorkerLimitDto(
 /// (from upload_link), a URL Foreman fetches, or the content inline.
 /// </summary>
 public sealed record AttachmentInput(
-    [property: Description("An attachment's id from an upload through upload_link, not sent yet.")] Guid? AttachmentId = null,
+    [property: Description("An attachment's id from import_file or an upload through upload_link, not sent yet.")] Guid? AttachmentId = null,
     [property: Description("An https URL Foreman fetches the file from (public internet only, port 443, at most 20 MB). Never a path on your own machine or sandbox.")] string? Url = null,
     [property: Description("The file's name, e.g. \"error.log\". With url: instead of the name the server gives. With contentBase64: required.")] string? Name = null,
     [property: Description("The file's bytes, base64 encoded: for a small file you have the content of (a log, a snippet). At most 5 MB.")] string? ContentBase64 = null,
@@ -120,7 +120,9 @@ public sealed class ForemanTools(
         "and app_link a link you can fetch or browse yourself to test an app. " +
         "Files (screenshots, logs, documents) go with start_session and send_message: in ChatGPT, the user's files through 'files'; " +
         "otherwise 'attachments', by an https URL Foreman fetches, inline base64 for small ones, or an id from upload_link. " +
-        "The agent gets them in its session's folder and looks at images itself; read_attachment shows a file of a session's message. " +
+        "import_file takes them in ahead (an attachment id to send later, read_attachment to check it). " +
+        "The agent gets them in its session's folder and looks at images itself; list_attachments gives where each is on the worker, " +
+        "read_attachment shows one. " +
         "Foreman cannot read paths on your machine or in your sandbox. " +
         "The tools act with the rights of the person who connected you, and everything you do shows as done by you on their behalf.\n\n" +
         "Sessions spend the user's Claude subscription, and its limits are easily reached. Every model call of an agent reads its whole conversation again, " +
@@ -514,34 +516,36 @@ public sealed class ForemanTools(
         foreach (var f in files ?? [])
         {
             if (string.IsNullOrWhiteSpace(f.DownloadUrl)) throw WorkspaceException.Invalid("attachment_invalid", "download_url is required");
-            ids.Add(await Import(acting, projectId, f.DownloadUrl, f.FileName, f.MimeType, ct));
+            ids.Add((await Import(acting, projectId, f.DownloadUrl, f.FileName, f.MimeType, ct)).Id);
         }
         foreach (var a in attachments ?? [])
         {
             var given = (a.AttachmentId is not null ? 1 : 0) + (string.IsNullOrWhiteSpace(a.Url) ? 0 : 1) + (string.IsNullOrEmpty(a.ContentBase64) ? 0 : 1);
             if (given != 1) throw WorkspaceException.Invalid("attachment_invalid", "give exactly one of attachmentId, url or contentBase64");
             if (a.AttachmentId is { } id) ids.Add(id);
-            else if (!string.IsNullOrWhiteSpace(a.Url)) ids.Add(await Import(acting, projectId, a.Url, a.Name, a.ContentType, ct));
-            else ids.Add(await Inline(acting, projectId, a, ct));
+            else if (!string.IsNullOrWhiteSpace(a.Url)) ids.Add((await Import(acting, projectId, a.Url, a.Name, a.ContentType, ct)).Id);
+            else ids.Add((await Inline(acting, projectId, a, ct)).Id);
         }
         return ids;
     }
 
-    private async Task<Guid> Import(Acting acting, Guid projectId, string url, string? name, string? contentType, CancellationToken ct)
+    private async Task<AttachmentDto> Import(Acting acting, Guid projectId, string url, string? name, string? contentType, CancellationToken ct)
     {
         var trimmed = url.Trim();
         // "/mnt/data/x.png", "C:\x.png", "file:///…", "sandbox:/…": on the AI's side, out of Foreman's reach.
         if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || (trimmed.Length > 1 && trimmed[1] == ':' && char.IsAsciiLetter(trimmed[0]))
             || trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("sandbox:", StringComparison.OrdinalIgnoreCase))
             throw WorkspaceException.Invalid("local_path_not_supported",
-                "Foreman cannot read files on your machine or in your sandbox; pass an https URL, contentBase64, or upload through upload_link");
+                "Foreman cannot read files on your machine or in your sandbox; pass an https URL, contentBase64, or upload through upload_link. " +
+                "In ChatGPT, an image you generated reaches Foreman only as a file ChatGPT hands over in files; when it gives a sandbox path instead, " +
+                "ask the user to download the image and attach it to the chat (or upload it in Foreman), then pass it in files");
         var file = await fetcher.Fetch(trimmed, ct);
-        return (await workspace.Upload(acting, projectId, string.IsNullOrWhiteSpace(name) ? file.Name : name, contentType ?? file.ContentType, file.Data, ct)).Id;
+        return await workspace.Upload(acting, projectId, string.IsNullOrWhiteSpace(name) ? file.Name : name, contentType ?? file.ContentType, file.Data, ct);
     }
 
     private const int MaxInlineBytes = 5 * 1024 * 1024;
 
-    private async Task<Guid> Inline(Acting acting, Guid projectId, AttachmentInput a, CancellationToken ct)
+    private async Task<AttachmentDto> Inline(Acting acting, Guid projectId, AttachmentInput a, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(a.Name)) throw WorkspaceException.Invalid("attachment_invalid", "name is required with contentBase64");
         var base64 = a.ContentBase64!.Trim();
@@ -549,7 +553,7 @@ public sealed class ForemanTools(
         var data = new byte[base64.Length * 3 / 4 + 3];
         if (!Convert.TryFromBase64String(base64, data, out var length))
             throw WorkspaceException.Invalid("attachment_invalid", "contentBase64 is not valid base64");
-        return (await workspace.Upload(acting, projectId, a.Name, a.ContentType, data[..length], ct)).Id;
+        return await workspace.Upload(acting, projectId, a.Name, a.ContentType, data[..length], ct);
     }
 
     [McpServerTool(Name = "start_session", Destructive = false),
@@ -652,6 +656,48 @@ public sealed class ForemanTools(
             var acting = Acting;
             return uploadLinks.Create(acting, await workspace.ResolveProject(acting, project, ct));
         });
+
+    [McpServerTool(Name = "import_file", Destructive = false),
+     McpMeta("openai/fileParams", JsonValue = ChatGptFileParams),
+     Description("Takes files into a project ahead of a message, without sending anything: in ChatGPT the user's files (or an image you made) through files, " +
+                 "otherwise attachments by https URL or inline base64. Answers each with an attachment id: check it with read_attachment, " +
+                 "then send it with send_message or start_session in attachments ([{\"attachmentId\": …}]); the agent then finds it in its folder " +
+                 "(list_attachments gives where). Unsent imports stay yours alone and go after a day.")]
+    public Task<List<AttachmentDto>> ImportFile(
+        [Description("Project id or name.")] string project,
+        [Description(AttachmentsText)] AttachmentInput[]? attachments = null,
+        [Description(FilesText)] ChatGptFile[]? files = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            if ((attachments?.Length ?? 0) + (files?.Length ?? 0) == 0)
+                throw WorkspaceException.Invalid("attachment_invalid", "give files or attachments");
+            if ((attachments?.Length ?? 0) + (files?.Length ?? 0) > Attachments.MaxPerMessage)
+                throw WorkspaceException.Invalid("too_many_attachments");
+            var acting = Acting;
+            var projectId = await workspace.ResolveProject(acting, project, ct);
+            var imported = new List<AttachmentDto>();
+            foreach (var f in files ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(f.DownloadUrl)) throw WorkspaceException.Invalid("attachment_invalid", "download_url is required");
+                imported.Add(await Import(acting, projectId, f.DownloadUrl, f.FileName, f.MimeType, ct));
+            }
+            foreach (var a in attachments ?? [])
+            {
+                var given = (string.IsNullOrWhiteSpace(a.Url) ? 0 : 1) + (string.IsNullOrEmpty(a.ContentBase64) ? 0 : 1);
+                if (a.AttachmentId is not null || given != 1) throw WorkspaceException.Invalid("attachment_invalid", "give exactly one of url or contentBase64");
+                imported.Add(!string.IsNullOrWhiteSpace(a.Url) ? await Import(acting, projectId, a.Url, a.Name, a.ContentType, ct) : await Inline(acting, projectId, a, ct));
+            }
+            return imported;
+        });
+
+    [McpServerTool(Name = "list_attachments", ReadOnly = true),
+     Description("The files of a session's messages, oldest first, with where each is on the worker: relativePath in the session's folder " +
+                 "(the agent's working folder) and workerPath, the full path once the worker has a folder for the session. " +
+                 "The worker saves a message's files there when its turn starts (handledByAgent: that turn has run), checked against sha256. " +
+                 "Tell the agent the path when you ask it to use a file.")]
+    public Task<List<SessionAttachmentDto>> ListAttachments(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.ListSessionAttachments(Acting, sessionId, ct));
 
     /// <summary>An image up to this size comes back as an image; a larger one is described only.</summary>
     private const int MaxImageBytes = 5 * 1024 * 1024;
