@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 import { useTranslation } from "react-i18next"
-import { Bot, FolderGit2, Server, Users, type LucideIcon } from "lucide-react"
+import { Bot, Server, Users, type LucideIcon } from "lucide-react"
 
 import { buttonVariants } from "@/components/ui/button"
 import type { TranslationKey } from "@/i18n"
@@ -19,13 +19,12 @@ type SettingsSection = SettingsPage & {
   pages?: SettingsPage[]
 }
 
-/** The settings screen's sections. New ones are added here and get a route under /settings. */
+/**
+ * The settings screen's sections: what is the user's own or the whole
+ * Foreman's, never one project's (that is managed in the project itself).
+ * New ones are added here and get a route under /settings.
+ */
 export const SETTINGS_SECTIONS: SettingsSection[] = [
-  {
-    to: "/settings/projects",
-    labelKey: "settings.projects",
-    icon: FolderGit2,
-  },
   {
     to: "/settings/workers",
     labelKey: "settings.workers",
