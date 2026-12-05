@@ -33,6 +33,7 @@ import { cn } from "@/lib/utils"
 
 import type { Session } from "./model"
 import { StatusDot } from "./SessionBits"
+import { splitRecent } from "./sessionList"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
@@ -133,6 +134,55 @@ function ArchivedRows({ sessions }: { sessions: Session[] }) {
         </SidebarMenuSubButton>
       </SidebarMenuSubItem>
       {open && sessions.map((s) => <SessionRow key={s.id} session={s} />)}
+    </>
+  )
+}
+
+/** A project's active sessions: the most recent few, the rest folded under "Show N more". */
+function ProjectSessions({ sessions }: { sessions: Session[] }) {
+  const { t } = useTranslation()
+  const { panes, focusedPaneId } = useWorkspace()
+  const [expanded, setExpanded] = useState(false)
+  const [seen, setSeen] = useState<string | null>(null)
+  const { recent, older } = splitRecent(sessions)
+
+  // A session picked from elsewhere (a link, the "Needs you" list) that is folded away: unfold.
+  const selected = panes.find((p) => p.id === focusedPaneId)?.active ?? null
+  if (selected !== seen) {
+    setSeen(selected)
+    if (older.some((s) => s.id === selected)) setExpanded(true)
+  }
+
+  const shown = expanded ? [...recent, ...older] : recent
+  return (
+    <>
+      {shown.map((s) => (
+        <SessionRow key={s.id} session={s} />
+      ))}
+      {older.length > 0 && (
+        <SidebarMenuSubItem>
+          <SidebarMenuSubButton asChild>
+            <button
+              type="button"
+              onClick={() => setExpanded(!expanded)}
+              aria-expanded={expanded}
+              className="w-full text-muted-foreground"
+            >
+              <span className="truncate text-xs">
+                {expanded
+                  ? t("workspace.showFewer")
+                  : t("workspace.showMore", { count: older.length })}
+              </span>
+              <ChevronRight
+                className={cn(
+                  "ml-auto transition-transform",
+                  expanded && "-rotate-90"
+                )}
+              />
+            </button>
+          </SidebarMenuSubButton>
+        </SidebarMenuSubItem>
+      )}
     </>
   )
 }
@@ -258,9 +308,7 @@ export function ProjectTree() {
                     </CollapsibleTrigger>
                     <CollapsibleContent>
                       <SidebarMenuSub>
-                        {own.map((s) => (
-                          <SessionRow key={s.id} session={s} />
-                        ))}
+                        <ProjectSessions sessions={own} />
                         {archived.length > 0 && (
                           <ArchivedRows sessions={archived} />
                         )}

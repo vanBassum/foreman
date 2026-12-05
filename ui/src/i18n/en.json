@@ -31,6 +31,8 @@
   "workspace.createProject": "Create one",
   "workspace.toggleSessions": "Show or hide the sessions of {{project}}",
   "workspace.archived": "Archived ({{count}})",
+  "workspace.showMore": "Show {{count}} more",
+  "workspace.showFewer": "Show fewer",
   "workspace.status.running": "Running",
   "workspace.status.waiting": "Waiting for you",
   "workspace.status.idle": "Idle",
