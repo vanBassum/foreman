@@ -116,8 +116,13 @@ public sealed class ForemanTools(
         "Claude Code compacts the conversation when it reaches the limit. " +
         "list_models gives the choices; pick them in start_session (model, effort, contextLimit) or change them for a session's next turn with set_session_model. " +
         "How many sessions run at once on a worker is its limit (get_worker_limit, set_worker_limit); more stay queued until a place frees up. " +
-        "Agents run dev servers as processes: list_processes gives them with links for the user's browser, process_output their output, " +
-        "and app_link a link you can fetch or browse yourself to test an app. " +
+        "A project has one development environment (get_environment): its own folder on one worker, with each repository on a ref " +
+        "and the project's apps running there as processes. It runs apart from the sessions and needs no agent: " +
+        "run_in_environment has it run a session's branch, another branch or a commit, and the worker switches and restarts the processes itself; " +
+        "if the switch fails, it goes back to what ran before and get_environment says why. " +
+        "set_environment_process and remove_environment_process change which processes it runs, set_environment_worker where. " +
+        "list_processes gives the processes (the environment's, and a session's own test ones) with links for the user's browser, " +
+        "process_output their output, and app_link a link you can fetch or browse yourself to test an app. " +
         "Files (screenshots, logs, documents) go with start_session and send_message: in ChatGPT, the user's files through 'files'; " +
         "otherwise 'attachments', by an https URL Foreman fetches, inline base64 for small ones, or an id from upload_link. " +
         "import_file takes them in ahead (an attachment id to send later, read_attachment to check it). " +
@@ -745,10 +750,9 @@ public sealed class ForemanTools(
     /* ------------------------------- processes ------------------------------ */
 
     [McpServerTool(Name = "list_processes", ReadOnly = true),
-     Description("The processes agents run for projects on workers (dev servers, APIs, tools), with a link per port that opens the app in the user's browser. " +
-                 "They belong to a project, not to a session: every session of the project sees and manages them. " +
-                 "Most run in the project's own folder on the worker (main); one with a sessionId runs in that session's folder, on its branch. " +
-                 "Agents start them; ask one with send_message for a new one.")]
+     Description("The processes that run for projects on workers (dev servers, APIs, tools), with a link per port that opens the app in the user's browser. " +
+                 "Those without a sessionId are the project's environment's (see get_environment): every session of the project sees them. " +
+                 "One with a sessionId is a session's own, run in its folder on its branch to test something apart.")]
     public Task<List<ProcessInfoDto>> ListProcesses(
         [Description("Only the processes of this project (id or name).")] string? project = null,
         [Description("Only the processes running in this session's folder.")] Guid? sessionId = null,
@@ -803,6 +807,66 @@ public sealed class ForemanTools(
     [McpServerTool(Name = "remove_process", Destructive = true),
      Description("Stops a process if it runs and takes it off the list. Its worker does it within a few seconds.")]
     public Task<string> RemoveProcess(Guid processId, CancellationToken ct = default) => AskProcess(processId, "remove", ct);
+
+    /* ------------------------ development environment ------------------------ */
+
+    [McpServerTool(Name = "get_environment", ReadOnly = true),
+     Description("A project's development environment: the worker it runs on, per repository the ref it should run and the commit it runs, " +
+                 "its processes, and its status: None (no worker), Waiting (the worker has not taken it up), Applying (switching), " +
+                 "Running, or Failed (the last change failed and it went back to what ran before; error says why). " +
+                 "The processes as they run, with links to their apps, are in list_processes.")]
+    public Task<EnvironmentDto> GetEnvironment(
+        [Description("The project (id or name).")] string project,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.GetEnvironment(Acting, await workspace.ResolveProject(Acting, project, ct), ct));
+
+    [McpServerTool(Name = "run_in_environment", Destructive = false),
+     Description("Has a project's environment run another version: a session's branch (sessionId), or a branch, tag or commit (ref); " +
+                 "neither: the latest of the default branch. The worker fetches, checks it out and restarts the processes, without an agent; " +
+                 "it takes a few seconds to a minute. Read get_environment for the outcome: if it failed it runs what ran before, and error says why. " +
+                 "A session's branch is found on the worker that ran the session; on another worker only once the session has pushed it.")]
+    public Task<EnvironmentDto> RunInEnvironment(
+        [Description("The project (id or name).")] string project,
+        [Description("A session of the project whose branch to run.")] Guid? sessionId = null,
+        [Description("A branch, tag or commit; leave out (and sessionId too) for the default branch.")] string? @ref = null,
+        [Description("Only this repository (id); leave out for all of them.")] Guid? repositoryId = null,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.RunInEnvironment(Acting, await workspace.ResolveProject(Acting, project, ct), @ref, repositoryId, sessionId, ct));
+
+    [McpServerTool(Name = "set_environment_process", Destructive = false),
+     Description("Adds a process to a project's environment, or changes the one with this name: a dev server, an API. " +
+                 "The worker starts it in the environment's folder, and again after every switch. " +
+                 "Let it listen on localhost and print its address: that becomes a link to open the app.")]
+    public Task<EnvironmentDto> SetEnvironmentProcess(
+        [Description("The project (id or name).")] string project,
+        [Description("A short name, unique in the environment, e.g. \"api\" or \"ui\".")] string name,
+        [Description("The shell command line, e.g. \"npm install && npm run dev\".")] string command,
+        [Description("Where it runs, relative to the environment's folder: a repository's folder such as \"ui\"; leave out for the folder itself.")] string? directory = null,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.SetEnvironmentProcess(Acting, await workspace.ResolveProject(Acting, project, ct), null, name, command, directory, ct));
+
+    [McpServerTool(Name = "remove_environment_process", Destructive = true),
+     Description("Takes a process out of a project's environment: the worker stops it.")]
+    public Task<EnvironmentDto> RemoveEnvironmentProcess(
+        [Description("The project (id or name).")] string project,
+        [Description("The process's name or id.")] string process,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.RemoveEnvironmentProcess(Acting, await workspace.ResolveProject(Acting, project, ct), process, ct));
+
+    [McpServerTool(Name = "set_environment_worker", Destructive = false),
+     Description("Sets the worker a project's environment runs on: one of the user's own, or one lent to the project. " +
+                 "Its processes stop on the worker it ran on and start on the new one. Leave out worker to stop the environment.")]
+    public Task<EnvironmentDto> SetEnvironmentWorker(
+        [Description("The project (id or name).")] string project,
+        [Description("The worker (id or name); leave out to run the environment nowhere.")] string? worker = null,
+        CancellationToken ct = default) =>
+        Run(async () =>
+        {
+            var acting = Acting;
+            var projectId = await workspace.ResolveProject(acting, project, ct);
+            Guid? workerId = worker is null ? null : (await workspace.ResolveWorker(acting, worker, ct)).Id;
+            return await workspace.SetEnvironmentWorker(acting, projectId, workerId, ct);
+        });
 
     private Task<string> AskProcess(Guid processId, string action, CancellationToken ct) =>
         Run(async () =>

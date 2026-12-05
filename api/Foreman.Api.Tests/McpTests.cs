@@ -876,4 +876,29 @@ public class McpTests : IDisposable
         _factory.Clock.Advance(UploadLinks.Lifetime + TimeSpan.FromMinutes(1));
         Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsync(url.PathAndQuery, new StringContent("x"))).StatusCode);
     }
+
+    [Fact]
+    public async Task An_ai_sets_up_the_projects_environment_and_has_it_run_another_ref()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        await AddWorker(p, "dev-01");
+        await Tool(token, "create_project", new { name = "SourFace" });
+        await Tool(token, "add_repository", new { project = "SourFace", url = "https://example.com/me/app.git" });
+
+        var empty = (await Tool(token, "get_environment", new { project = "SourFace" }))!;
+        Assert.Equal("None", empty["status"]!.GetValue<string>());
+        Assert.Contains("environment_has_no_worker", await ToolError(token, "run_in_environment", new { project = "SourFace", @ref = "main" }));
+
+        await Tool(token, "set_environment_worker", new { project = "SourFace", worker = "dev-01" });
+        var set = (await Tool(token, "set_environment_process", new { project = "SourFace", name = "app", command = "npm run dev" }))!;
+        Assert.Equal("app", Assert.Single(set["processes"]!.AsArray())!["name"]!.GetValue<string>());
+        var ran = (await Tool(token, "run_in_environment", new { project = "SourFace", @ref = "feature/login" }))!;
+        Assert.Equal("feature/login", Assert.Single(ran["repositories"]!.AsArray())!["ref"]!.GetValue<string>());
+        Assert.True(ran["generation"]!.GetValue<int>() > set["generation"]!.GetValue<int>());
+
+        var removed = (await Tool(token, "remove_environment_process", new { project = "SourFace", process = "APP" }))!;
+        Assert.Empty(removed["processes"]!.AsArray());
+        Assert.Contains("process_not_found", await ToolError(token, "remove_environment_process", new { project = "SourFace", process = "app" }));
+    }
 }

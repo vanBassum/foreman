@@ -30,17 +30,18 @@ public sealed record DevProcessReport(
 
 /// <summary>
 /// The long-running processes of the projects on this machine: a dev server,
-/// an API, a tool. They belong to the project, not to a session or a turn of
-/// the agent: every session of the project sees and manages them, and they
-/// keep running after Claude Code is done, until someone stops them or the
-/// daemon stops. One runs in the project's folder (its main branch), or in a
-/// session's own folder to try that session's branch. The ports a process
-/// prints as localhost addresses ("Local: http://localhost:5173/") are what
-/// Foreman offers to open.
+/// an API, a tool. They outlive the agent's turn: they keep running until
+/// someone stops them or the daemon stops. Most are the processes of a
+/// project's environment (<see cref="EnvironmentRunner"/>), in its own folder,
+/// without a session; a session may run its own besides, in its folder on its
+/// branch, to try something apart. A name is unique among the environment's
+/// processes and among each session's own. The ports a process prints as
+/// localhost addresses ("Local: http://localhost:5173/") are what Foreman
+/// offers to open.
 /// </summary>
 public sealed partial class DevProcesses(ILogger<DevProcesses> logger) : IDisposable
 {
-    public const int MaxPerProject = 12;
+    public const int MaxPerProject = 24;
     public const int OutputLines = 500;
     public const int ReportedLines = 100;
     public const int LineMaxLength = 1000;
@@ -53,19 +54,25 @@ public sealed partial class DevProcesses(ILogger<DevProcesses> logger) : IDispos
         _processes.Values.Where(p => projectId is null || p.ProjectId == projectId)
             .OrderBy(p => p.StartedAt).ToList();
 
-    /// <summary>A process of the project by its name: names are the project's, whichever folder a process runs in.</summary>
-    public DevProcess? Find(Guid projectId, string name) =>
-        _processes.Values.FirstOrDefault(p => p.ProjectId == projectId && string.Equals(p.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+    /// <summary>A process by its name: of the session's own (<paramref name="sessionId"/>), or of the project's environment (null).</summary>
+    public DevProcess? Find(Guid projectId, Guid? sessionId, string name) =>
+        _processes.Values.FirstOrDefault(p => p.ProjectId == projectId && p.SessionId == sessionId
+            && string.Equals(p.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The processes of the project's environment: those without a session.</summary>
+    public IReadOnlyList<DevProcess> OfEnvironment(Guid projectId) =>
+        List(projectId).Where(p => p.SessionId is null).ToList();
 
     public DevProcess? Find(Guid id) => _processes.GetValueOrDefault(id);
 
     /// <summary>
     /// Starts <paramref name="command"/> through the shell in
-    /// <paramref name="directory"/> of <paramref name="root"/>; a process of the
-    /// project with the same name is stopped first and takes its place.
+    /// <paramref name="directory"/> of <paramref name="root"/>; one of the same
+    /// session (or of the environment) with the same name is stopped first and
+    /// takes its place.
     /// </summary>
-    /// <param name="root">The project's folder, or a session's own.</param>
-    /// <param name="sessionId">The session whose own folder <paramref name="root"/> is; null for the project's.</param>
+    /// <param name="root">The environment's folder, or a session's own.</param>
+    /// <param name="sessionId">The session whose own folder <paramref name="root"/> is; null for the environment's.</param>
     public DevProcess Start(Guid projectId, Guid? sessionId, string root, string name, string command, string? directory = null)
     {
         name = ValidName(name);
@@ -74,12 +81,12 @@ public sealed partial class DevProcesses(ILogger<DevProcesses> logger) : IDispos
             throw new ArgumentException($"The command must be 1 to {CommandMaxLength} characters.");
         var folder = Inside(root, directory);
 
-        var existing = Find(projectId, name);
+        var existing = Find(projectId, sessionId, name);
         if (existing is null && List(projectId).Count >= MaxPerProject)
             throw new ArgumentException($"A project can have at most {MaxPerProject} processes; stop or remove one first.");
 
-        // Same name, other folder: the old one goes, the new one takes the name.
-        if (existing is not null && (existing.SessionId != sessionId || existing.Root != root))
+        // Same name, other folder (the project was renamed): the old one goes, the new one takes the name.
+        if (existing is not null && existing.Root != root)
         {
             Remove(existing);
             existing = null;

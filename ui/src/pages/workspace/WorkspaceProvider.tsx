@@ -25,6 +25,7 @@ import {
   type NewSession,
 } from "./api"
 import type {
+  Environment,
   Checkout,
   Goal,
   Process,
@@ -72,6 +73,8 @@ interface WorkspaceValue {
   sessions: Session[]
   /** The projects' goals: those still to reach first. */
   goals: Goal[]
+  /** The projects' development environments: one for every project. */
+  environments: Environment[]
 
   panes: Pane[]
   focusedPaneId: string
@@ -110,6 +113,7 @@ const EMPTY: Workspace = {
   sessions: [],
   processes: [],
   goals: [],
+  environments: [],
 }
 const NO_FILES: Record<string, string[]> = {}
 
@@ -310,6 +314,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       files: NO_FILES,
       sessions: data.sessions,
       goals: data.goals ?? [],
+      environments: data.environments ?? [],
       panes,
       focusedPaneId: focused.id,
       focusPane: setFocusedPaneId,

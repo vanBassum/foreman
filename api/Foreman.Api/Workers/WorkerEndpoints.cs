@@ -15,7 +15,15 @@ public sealed record PairingAllowInput(string? Name);
 
 /// <param name="Usage">The Claude subscription's usage limits as the daemon knows them; for the worker's owner alone.</param>
 /// <param name="Features">What the daemon can do, e.g. "attachments"; an older daemon sends none.</param>
-public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null, UsageReportInput? Usage = null, string[]? Features = null);
+/// <param name="Environments">The projects' environments it runs, and how far it got with the latest change.</param>
+public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null, UsageReportInput? Usage = null, string[]? Features = null,
+    EnvironmentReportInput[]? Environments = null);
+
+/// <summary>A process of the project's environment, as the session's agent starts it.</summary>
+public sealed record EnvironmentProcessInput(string? Name, string? Command, string? Directory);
+
+/// <summary>Null: the session's own branch.</summary>
+public sealed record EnvironmentRunInput(string? Ref);
 
 public sealed record ProcessActionInput(string? Action);
 
@@ -73,6 +81,7 @@ public static class WorkerEndpoints
             .AddPolicy(WorkerTokenHandler.Policy, p => p.AddAuthenticationSchemes(WorkerTokenHandler.SchemeName).RequireAuthenticatedUser());
         services.AddScoped<WorkerService>();
         services.AddSingleton<WorkerProcesses>();
+        services.AddSingleton<WorkerEnvironments>();
         services.AddSingleton<WorkerReleases>();
         services.AddSingleton<WorkerUsage>();
         services.AddSingleton<SessionStops>();
@@ -212,6 +221,7 @@ public static class WorkerEndpoints
                 {
                     Commands = processes.Reported(workerId, reported, projectOf),
                     Stops = stops.Among(input.Running ?? []),
+                    Environments = await workers.Environments(workerId, input.Environments, ct),
                 });
             })
             .WithName("Worker_Poll")
@@ -240,6 +250,18 @@ public static class WorkerEndpoints
         daemon.MapGet("/attachments/{id:guid}", async (Guid id, HttpContext http, WorkerService workers, CancellationToken ct) =>
                 Results.Bytes((await workers.ReadAttachment(WorkerTokenHandler.GetWorkerId(http.User), id, ct)).Data, "application/octet-stream"))
             .WithName("Worker_GetAttachment");
+
+        // The agent starts a process in its project's environment: it stays there, and starts again after every change.
+        daemon.MapPost("/sessions/{id:guid}/environment/processes", async (Guid id, EnvironmentProcessInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(await workers.SetEnvironmentProcess(WorkerTokenHandler.GetWorkerId(http.User), id, input.Name, input.Command, input.Directory, ct)))
+            .WithName("Worker_SetEnvironmentProcess")
+            .Produces<EnvironmentHostDto>();
+
+        // The agent has its project's environment run its branch, or another ref.
+        daemon.MapPost("/sessions/{id:guid}/environment/run", async (Guid id, EnvironmentRunInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(await workers.RunInEnvironment(WorkerTokenHandler.GetWorkerId(http.User), id, input.Ref, ct)))
+            .WithName("Worker_RunInEnvironment")
+            .Produces<EnvironmentHostDto>();
 
         // The agent names its session anew when the work has moved on.
         daemon.MapPost("/sessions/{id:guid}/title", async (Guid id, TitleInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>

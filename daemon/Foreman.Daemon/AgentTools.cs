@@ -13,11 +13,8 @@ using ModelContextProtocol.Server;
 
 namespace Foreman.Daemon;
 
-/// <summary>
-/// A turn of a session that may use the tools, by its token: the session's
-/// own folder, and the project's folder, made ready when first asked for.
-/// </summary>
-public sealed record AgentTurn(Guid SessionId, Guid ProjectId, string Folder, Func<CancellationToken, Task<string>> ProjectFolder);
+/// <summary>A turn of a session that may use the tools, by its token, with the session's own folder.</summary>
+public sealed record AgentTurn(Guid SessionId, Guid ProjectId, string Folder);
 
 /// <summary>
 /// The tools the daemon gives Claude Code: an MCP server on 127.0.0.1 (a free
@@ -25,7 +22,8 @@ public sealed record AgentTurn(Guid SessionId, Guid ProjectId, string Folder, Fu
 /// session. Each turn gets a token of its own, in an MCP configuration file
 /// Claude Code is started with; the token reaches only that project's processes.
 /// </summary>
-public sealed class AgentToolServer(DevProcesses processes, DaemonOptions options, ForemanClient client, ILogger<AgentToolServer> logger) : IHostedService
+public sealed class AgentToolServer(DevProcesses processes, EnvironmentRunner environments, DaemonOptions options, ForemanClient client,
+    ILogger<AgentToolServer> logger) : IHostedService
 {
     public const string ServerName = "foreman";
 
@@ -41,6 +39,7 @@ public sealed class AgentToolServer(DevProcesses processes, DaemonOptions option
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0));
         builder.Services.AddSingleton(processes);
+        builder.Services.AddSingleton(environments);
         builder.Services.AddSingleton(client);
         builder.Services.AddSingleton(this);
         builder.Services.AddHttpContextAccessor();
@@ -122,7 +121,11 @@ public sealed class TurnTools(string configPath, Action close) : IDisposable
     public void Dispose() => close();
 }
 
-/// <summary>A process as the agent reads it. <see cref="Folder"/>: "project", or "session" for one in a session's own folder.</summary>
+/// <summary>
+/// A process as the agent reads it. <see cref="Folder"/>: "environment" for one
+/// of the project's environment, "session" for one in the session's own folder.
+/// <see cref="Note"/>: what else there is to know, such as where it runs instead.
+/// </summary>
 public sealed record ProcessInfo(
     string Name,
     string Command,
@@ -131,20 +134,41 @@ public sealed record ProcessInfo(
     string Status,
     int? ExitCode,
     IReadOnlyList<string> Urls,
-    IReadOnlyList<string>? Output = null);
+    IReadOnlyList<string>? Output = null,
+    string? Note = null);
+
+/// <summary>A repository of the environment: the commit it runs, and the ref that commit came from.</summary>
+public sealed record EnvironmentRepositoryInfo(string Name, string? Ref, string? Commit);
+
+/// <summary>
+/// The project's environment after a change: <see cref="Status"/> is running,
+/// failed (it went back to what ran before; <see cref="Error"/> says why),
+/// applying (not done yet) or elsewhere (on another worker, see <see cref="Note"/>).
+/// </summary>
+public sealed record EnvironmentInfo(
+    string Status,
+    string? Error,
+    IReadOnlyList<EnvironmentRepositoryInfo> Repositories,
+    IReadOnlyList<ProcessInfo> Processes,
+    string? Note = null);
 
 [McpServerToolType]
-public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes, ForemanClient client)
+public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes, EnvironmentRunner environments, ForemanClient client)
 {
     public const string Instructions =
-        "Long-running processes of the project: dev servers, APIs, tools, watchers. They belong to the project, " +
-        "not to your session: every session of the project sees and manages them, by name. " +
-        "Start them with start_process instead of running them in the background yourself: " +
-        "they keep running after your turn, you can read their output later, " +
-        "and the person gets a link in Foreman to every localhost address a process prints. " +
-        "One runs in the project's folder (the main branch of each repository) unless you ask for your session's own folder, to try your branch.";
+        "The project's development environment and long-running processes: dev servers, APIs, tools, watchers. " +
+        "The environment is the project's own folder (../main) where its apps run for the person to open and test, apart from the sessions. " +
+        "start_process adds a process to it: it keeps running after your turn and starts again after every switch, " +
+        "and the person gets a link in Foreman to every localhost address it prints. " +
+        "To let the person try your work, commit it and call run_in_environment: the environment switches to your branch and restarts its processes, " +
+        "without an agent, and goes back to what ran before if they fail. " +
+        "Start them with these tools instead of running them in the background yourself. " +
+        "Pass folder \"session\" to start_process only for a quick test of your own branch apart from the environment.";
 
     private const int StartWait = 15;
+
+    /// <summary>How long run_in_environment and start_process wait for the environment's worker to carry a change out.</summary>
+    private static readonly TimeSpan ChangeWait = TimeSpan.FromSeconds(120);
 
     private AgentTurn Turn => (AgentTurn)http.HttpContext!.Items[typeof(AgentTurn)]!;
 
@@ -162,52 +186,91 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
     }
 
     [McpServerTool(Name = "start_process"),
-     Description("Starts a long-running process of the project (a dev server, an API, a tool, a watcher), through the shell. " +
-                 "By default in the project's folder, on the latest of each repository's main branch; with folder \"session\" in your own working folder, to try your branch. " +
-                 "A process of the project with the same name is stopped first, so this is also how to change its command. " +
-                 "It keeps running after your turn. Waits a few seconds and returns its first output and the localhost addresses it printed. " +
+     Description("Starts a long-running process (a dev server, an API, a tool, a watcher) through the shell. " +
+                 "By default it becomes a process of the project's environment: it runs in the environment's folder, on the refs the environment runs, " +
+                 "keeps running after your turn and starts again after every switch (run_in_environment). " +
+                 "A process of the environment with the same name is replaced, so this is also how to change its command. " +
+                 "With folder \"session\" it runs in your own working folder instead, on your branch, apart from the environment: for a quick test of your own. " +
+                 "Waits until it runs and returns its first output and the localhost addresses it printed. " +
                  "Let a server listen on localhost and print its address; do not let it open a browser.")]
     public async Task<ProcessInfo> StartProcess(
         [Description("A short name, e.g. \"ui\" or \"api\".")] string name,
-        [Description("The command as you would type it, e.g. \"npm run dev\" or \"dotnet run\".")] string command,
+        [Description("The command as you would type it, e.g. \"npm run dev\" or \"npm install && npm run dev\".")] string command,
         [Description("A subfolder to run it in, e.g. \"ui\" (a repository's folder). Leave out for the folder itself.")] string? directory = null,
-        [Description("\"project\" (the default): the project's folder, on main. \"session\": your own working folder, on your branch.")] string folder = "project",
+        [Description("\"environment\" (the default): the project's environment. \"session\": your own working folder, on your branch.")] string folder = "environment",
         CancellationToken ct = default)
     {
         var turn = Turn;
         var own = folder.Trim().ToLowerInvariant() switch
         {
-            "project" or "" => false,
+            "environment" or "project" or "" => false,
             "session" => true,
-            _ => throw new McpException("folder is \"project\" or \"session\"."),
+            _ => throw new McpException("folder is \"environment\" or \"session\"."),
         };
-        DevProcess process;
+        if (own) return await StartOwn(turn, name, command, directory, ct);
+
         try
         {
-            var root = own ? turn.Folder : await turn.ProjectFolder(ct);
-            process = processes.Start(turn.ProjectId, own ? turn.SessionId : null, root, name, command, directory);
-        }
-        catch (InvalidOperationException e)
-        {
-            // Git could not bring the project's folder up to date.
-            throw new McpException(e.Message);
+            DevProcesses.ValidName(name);
         }
         catch (ArgumentException e)
         {
             throw new McpException(e.Message);
         }
+        var host = await Ask(() => client.SetEnvironmentProcess(turn.SessionId, name, command, directory, ct));
+        if (!host.Here)
+            return new ProcessInfo(name.Trim(), command.Trim(), "environment", directory ?? ".", "elsewhere", null, [],
+                Note: $"The environment runs on the worker {host.WorkerName}: it starts the process there within seconds. Its links show in Foreman.");
 
-        // Until it prints an address, ends, or the wait is over.
-        for (var waited = 0; waited < StartWait * 4; waited++)
+        var report = await environments.WaitFor(turn.ProjectId, host.Generation, ChangeWait, ct);
+        if (processes.Find(turn.ProjectId, null, name) is not { } process)
+            throw new McpException(report?.Error ?? "The environment has not started the process yet; list_processes shows it once it has.");
+        await UntilAddress(process, ct);
+        return Info(process, 40) with { Note = report?.State == EnvironmentState.Failed ? report.Error : null };
+    }
+
+    /// <summary>A process in the session's own folder, on its branch, apart from the environment.</summary>
+    private async Task<ProcessInfo> StartOwn(AgentTurn turn, string name, string command, string? directory, CancellationToken ct)
+    {
+        DevProcess process;
+        try
         {
-            if (process.Ports.Count > 0 || process.Status != DevProcessStatus.Running) break;
-            await Task.Delay(250, ct);
+            process = processes.Start(turn.ProjectId, turn.SessionId, turn.Folder, name, command, directory);
         }
-        if (process.Ports.Count > 0) await Task.Delay(500, ct);
+        catch (ArgumentException e)
+        {
+            throw new McpException(e.Message);
+        }
+        await UntilAddress(process, ct);
         return Info(process, 40);
     }
 
-    [McpServerTool(Name = "stop_process"), Description("Stops a process of the project.")]
+    [McpServerTool(Name = "run_in_environment"),
+     Description("Has the project's environment run your branch (commit your work first: only commits go along), or another branch, tag or commit. " +
+                 "The worker checks it out in every repository of the environment and restarts its processes; if one fails, it goes back to what ran before. " +
+                 "Waits until that is done, and returns the commits it runs, its processes with their addresses, and the error if it failed.")]
+    public async Task<EnvironmentInfo> RunInEnvironment(
+        [Description("A branch, tag or commit; leave out for your own branch.")] string? @ref = null,
+        CancellationToken ct = default)
+    {
+        var turn = Turn;
+        var host = await Ask(() => client.RunInEnvironment(turn.SessionId, string.IsNullOrWhiteSpace(@ref) ? null : @ref.Trim(), ct));
+        if (!host.Here)
+            return new EnvironmentInfo("elsewhere", null, [], [],
+                $"The environment runs on the worker {host.WorkerName}: it switches there within a minute. " +
+                "It finds your branch there only once you pushed it. Foreman shows the outcome.");
+
+        var report = await environments.WaitFor(turn.ProjectId, host.Generation, ChangeWait, ct);
+        var names = (environments.Spec(turn.ProjectId)?.Repositories ?? []).ToDictionary(r => r.Id, r => r.Name);
+        return new EnvironmentInfo(
+            report?.State.ToString().ToLowerInvariant() ?? "applying",
+            report?.Error,
+            (report?.Repositories ?? []).Select(r => new EnvironmentRepositoryInfo(names.GetValueOrDefault(r.Id, r.Id.ToString()), r.Ref, r.Commit)).ToList(),
+            processes.OfEnvironment(turn.ProjectId).Select(p => Info(p, 0)).ToList());
+    }
+
+    [McpServerTool(Name = "stop_process"),
+     Description("Stops a process: one of your own, or else of the environment (until its next switch).")]
     public ProcessInfo StopProcess([Description("Its name.")] string name)
     {
         var process = Named(name);
@@ -216,19 +279,23 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
     }
 
     [McpServerTool(Name = "restart_process"),
-     Description("Restarts a process of the project with the same command and folder, e.g. after a change it does not pick up itself, or so a build can replace files it holds.")]
+     Description("Restarts a process with the same command and folder: one of your own, or else of the environment. " +
+                 "E.g. after a change it does not pick up itself, or so a build can replace files it holds.")]
     public async Task<ProcessInfo> RestartProcess([Description("Its name.")] string name, CancellationToken ct = default)
     {
         var process = Named(name);
         processes.Restart(process);
-        for (var waited = 0; waited < StartWait * 4 && process.Ports.Count == 0 && process.Status == DevProcessStatus.Running; waited++)
-            await Task.Delay(250, ct);
+        await UntilAddress(process, ct, settle: false);
         return Info(process, 40);
     }
 
-    [McpServerTool(Name = "list_processes", ReadOnly = true), Description("The processes of the project on this machine, running or not.")]
-    public IReadOnlyList<ProcessInfo> ListProcesses() =>
-        processes.List(Turn.ProjectId).Select(p => Info(p, 0)).ToList();
+    [McpServerTool(Name = "list_processes", ReadOnly = true),
+     Description("The processes of the project's environment on this machine, and your own, running or not.")]
+    public IReadOnlyList<ProcessInfo> ListProcesses()
+    {
+        var turn = Turn;
+        return processes.List(turn.ProjectId).Where(p => p.SessionId is null || p.SessionId == turn.SessionId).Select(p => Info(p, 0)).ToList();
+    }
 
     [McpServerTool(Name = "process_output", ReadOnly = true), Description("The last lines a process printed (stdout and stderr together).")]
     public ProcessInfo ProcessOutput(
@@ -236,13 +303,42 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
         [Description("How many of the last lines, at most 500.")] int lines = 100) =>
         Info(Named(name), Math.Clamp(lines, 1, DevProcesses.OutputLines));
 
-    private DevProcess Named(string name) =>
-        processes.Find(Turn.ProjectId, name) ?? throw new McpException($"The project has no process named \"{name}\". list_processes shows them.");
+    /// <summary>One of the session's own by this name, or else of the environment.</summary>
+    private DevProcess Named(string name)
+    {
+        var turn = Turn;
+        return processes.Find(turn.ProjectId, turn.SessionId, name) ?? processes.Find(turn.ProjectId, null, name)
+            ?? throw new McpException($"There is no process named \"{name}\". list_processes shows them.");
+    }
+
+    /// <summary>Until it prints an address, ends, or the wait is over.</summary>
+    private static async Task UntilAddress(DevProcess process, CancellationToken ct, bool settle = true)
+    {
+        for (var waited = 0; waited < StartWait * 4; waited++)
+        {
+            if (process.Ports.Count > 0 || process.Status != DevProcessStatus.Running) break;
+            await Task.Delay(250, ct);
+        }
+        if (settle && process.Ports.Count > 0) await Task.Delay(500, ct);
+    }
+
+    /// <summary>A call to Foreman; what it refuses becomes a tool error the agent reads.</summary>
+    private static async Task<T> Ask<T>(Func<Task<T>> call)
+    {
+        try
+        {
+            return await call();
+        }
+        catch (HttpRequestException e)
+        {
+            throw new McpException(e.Message);
+        }
+    }
 
     private static ProcessInfo Info(DevProcess process, int lines) => new(
         process.Name,
         process.Command,
-        process.SessionId is null ? "project" : "session",
+        process.SessionId is null ? "environment" : "session",
         process.RelativeDirectory,
         process.Status.ToString().ToLowerInvariant(),
         process.ExitCode,

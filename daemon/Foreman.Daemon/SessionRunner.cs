@@ -74,7 +74,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         if (!string.IsNullOrWhiteSpace(job.Effort)) arguments.AddRange(["--effort", job.Effort]);
         if (job.AgentSessionId is { } resume) arguments.AddRange(["--resume", resume]);
         // The session's long-running processes, through the daemon's own MCP server.
-        using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder, token => folders.PrepareProject(job, token)));
+        using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder));
         arguments.AddRange(["--mcp-config", turnTools.ConfigPath]);
 
         logger.LogInformation("Session {Session}: Claude Code in {Folder}", job.SessionId, folder);
@@ -159,10 +159,12 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
             .Append("copy it from another folder of the project next to yours (../main or another session's), or ask the person; never make up secrets.");
         else
             context.Append("The project has no repositories yet: your working folder is empty.");
-        context.Append(" Start dev servers, APIs, tools and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
-            .Append("they belong to the project and keep running after your turn, other sessions of the project see them too, ")
-            .Append("and the person gets a link in Foreman to every localhost address a process prints, to open and test it. ")
-            .Append("They run in the project's folder on the main branch, unless you pass folder \"session\" to try your own branch. ")
+        context.Append(" The project has a development environment: its own folder (../main) where its apps run as processes, for the person to open and test, ")
+            .Append("apart from the sessions. Start dev servers, APIs and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
+            .Append("by default it adds the process to the environment, where it keeps running and starts again after every switch, ")
+            .Append("and the person gets a link in Foreman to every localhost address it prints. ")
+            .Append("To let the person try your work, commit it and call run_in_environment: the environment switches to your branch and restarts its processes, ")
+            .Append("and goes back to what ran before if they fail. Pass folder \"session\" to start_process only for a quick test of your own, apart from the environment. ")
             .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman. ")
             .Append("Each address opens on its own, one port per link, in the person's browser, often on another machine: ")
             .Append("localhost in their browser is not this machine. So a web UI must never call its API at http://localhost:<port>: ")

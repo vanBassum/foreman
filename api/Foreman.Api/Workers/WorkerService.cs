@@ -62,19 +62,21 @@ public sealed record WorkerJobDto(
 /// <summary>
 /// <see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.
 /// <see cref="Stops"/>: sessions it runs that someone asked to stop: end their agent, and finish the turn as stopped.
+/// <see cref="Environments"/>: the projects' environments it is to run, as they should be; any other it stops.
 /// </summary>
 public sealed record PollResultDto(
     Guid WorkerId,
     string WorkerName,
     IReadOnlyList<WorkerJobDto> Jobs,
     IReadOnlyList<ProcessCommandDto>? Commands = null,
-    IReadOnlyList<Guid>? Stops = null);
+    IReadOnlyList<Guid>? Stops = null,
+    IReadOnlyList<EnvironmentSpecDto>? Environments = null);
 
 /// <summary>
 /// Pairing daemons with their owner, and the daemon's side of a session: taking
 /// queued sessions up, writing the agent's messages, and finishing a turn.
 /// </summary>
-public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit)
+public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit, EnvironmentStore environments)
 {
     public static readonly TimeSpan PairingLifetime = TimeSpan.FromMinutes(10);
     public const int PairingPollSeconds = 3;
@@ -458,6 +460,58 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         session.Title = WorkspaceService.ValidTitle(title) ?? throw WorkspaceException.Invalid("title_required");
         session.UpdatedAt = Now;
         await db.SaveChangesAsync(ct);
+    }
+
+    /* ------------------------ the project's environment ------------------------ */
+
+    /// <summary>What the worker is to run of the projects' environments, and what it reported of them.</summary>
+    public async Task<List<EnvironmentSpecDto>> Environments(Guid workerId, IReadOnlyList<EnvironmentReportInput>? reported, CancellationToken ct)
+    {
+        await environments.Reported(workerId, reported, ct);
+        var owner = await db.Workers.Where(w => w.Id == workerId).Select(w => w.OwnerUserId).SingleAsync(ct);
+        return await environments.SpecsFor(workerId, owner, ct);
+    }
+
+    /// <summary>
+    /// The session's agent adds a process to its project's environment, or
+    /// changes it. Without a worker yet, the environment runs on this one.
+    /// </summary>
+    public async Task<EnvironmentHostDto> SetEnvironmentProcess(Guid workerId, Guid sessionId, string? name, string? command, string? directory,
+        CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        var environment = await environments.Load(session.ProjectId, ct);
+        if (environment.WorkerId is null)
+        {
+            environment.WorkerId = workerId;
+            environments.Changed(environment);
+        }
+        await environments.SetProcess(session.ProjectId, null, name, command, directory, ct);
+        await db.SaveChangesAsync(ct);
+        return await Host(workerId, environment, ct);
+    }
+
+    /// <summary>
+    /// The session's agent has the environment run <paramref name="ref"/> in
+    /// every repository; without one, the session's own branch. Without a
+    /// worker yet, the environment runs on this one.
+    /// </summary>
+    public async Task<EnvironmentHostDto> RunInEnvironment(Guid workerId, Guid sessionId, string? @ref, CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        var target = EnvironmentStore.ValidRef(@ref)
+            ?? await db.Checkouts.Where(c => c.Id == session.CheckoutId).Select(c => c.Branch).SingleOrDefaultAsync(ct)
+            ?? throw WorkspaceException.Conflict("session_has_no_branch");
+        var environment = await environments.Load(session.ProjectId, ct);
+        environment.WorkerId ??= workerId;
+        await environments.SetRef(session.ProjectId, target, null, ct);
+        return await Host(workerId, environment, ct);
+    }
+
+    private async Task<EnvironmentHostDto> Host(Guid workerId, ProjectEnvironment environment, CancellationToken ct)
+    {
+        var name = await db.Workers.Where(w => w.Id == environment.WorkerId).Select(w => w.Name).SingleOrDefaultAsync(ct);
+        return new EnvironmentHostDto(environment.WorkerId == workerId, name, environment.Generation);
     }
 
     private async Task<AgentSession> RunningHere(Guid workerId, Guid sessionId, CancellationToken ct) =>

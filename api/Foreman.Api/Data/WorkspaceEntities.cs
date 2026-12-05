@@ -66,6 +66,70 @@ public sealed class Repository
     /// <summary>What a worker clones, e.g. "git@github.com:me/foreman.git", an https URL or a local path.</summary>
     public required string Url { get; set; }
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>
+    /// What the project's environment runs of it: a branch (a session's own
+    /// branch too), a tag or a commit. Null: the head of the default branch.
+    /// </summary>
+    public string? EnvironmentRef { get; set; }
+}
+
+/// <summary>
+/// The project's development environment: its own folder on one worker, with
+/// every repository on the ref it is set to (<see cref="Repository.EnvironmentRef"/>),
+/// and the processes that run there (<see cref="Processes"/>): the apps the
+/// project's people open and test. It runs apart from the sessions; they, an
+/// AI or a person ask it to run another branch or commit, and the worker does
+/// so without an agent. Made the first time something is set.
+/// </summary>
+public sealed class ProjectEnvironment
+{
+    public const int ErrorMaxLength = 4000;
+
+    public Guid ProjectId { get; set; }
+
+    /// <summary>Where it runs: a worker of someone in the project, or one lent to it. Null: nowhere.</summary>
+    public Guid? WorkerId { get; set; }
+
+    /// <summary>
+    /// Goes up with every change to what it should run (a ref, a process, the
+    /// worker). The worker reports which generation it runs, so Foreman knows
+    /// when a change has been carried out.
+    /// </summary>
+    public int Generation { get; set; }
+
+    /// <summary>Why the last change failed; the worker went back to what ran before. Null once a change succeeds.</summary>
+    public string? LastError { get; set; }
+
+    public DateTime UpdatedAt { get; set; }
+
+    public List<EnvironmentProcess> Processes { get; set; } = [];
+}
+
+/// <summary>
+/// A long-running process of a project's environment (a dev server, an API):
+/// the worker starts it in the environment's folder, and again after every
+/// switch to another ref or a restart of the worker.
+/// </summary>
+public sealed class EnvironmentProcess
+{
+    public const int NameMaxLength = 60;
+    public const int CommandMaxLength = 2000;
+    public const int DirectoryMaxLength = 300;
+
+    public Guid Id { get; set; }
+    public Guid ProjectId { get; set; }
+
+    /// <summary>Unique in the environment, ignoring case.</summary>
+    public required string Name { get; set; }
+
+    /// <summary>A shell command line.</summary>
+    public required string Command { get; set; }
+
+    /// <summary>Where it runs, relative to the environment's folder: "." for the folder itself, "ui" for a repository.</summary>
+    public required string Directory { get; set; }
+
+    public DateTime CreatedAt { get; set; }
 }
 
 /// <summary>

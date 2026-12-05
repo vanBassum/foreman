@@ -28,6 +28,8 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<Goal> Goals => Set<Goal>();
     public DbSet<Attachment> Attachments => Set<Attachment>();
     public DbSet<AttachmentContent> AttachmentContents => Set<AttachmentContent>();
+    public DbSet<ProjectEnvironment> ProjectEnvironments => Set<ProjectEnvironment>();
+    public DbSet<EnvironmentProcess> EnvironmentProcesses => Set<EnvironmentProcess>();
 
     /// <summary>ASP.NET Core Data Protection keys (encrypt the session cookie). Shared by every API instance.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -130,7 +132,27 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
         {
             e.Property(r => r.Name).HasMaxLength(Repository.NameMaxLength);
             e.Property(r => r.Url).HasMaxLength(Repository.UrlMaxLength);
+            e.Property(r => r.EnvironmentRef).HasMaxLength(Checkout.BranchMaxLength);
             e.HasIndex(r => r.ProjectId);
+        });
+
+        b.Entity<ProjectEnvironment>(e =>
+        {
+            e.HasKey(x => x.ProjectId);
+            e.Property(x => x.LastError).HasMaxLength(ProjectEnvironment.ErrorMaxLength);
+            e.HasIndex(x => x.WorkerId);
+            e.HasOne<Project>().WithOne().HasForeignKey<ProjectEnvironment>(x => x.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            // A worker that goes leaves the environment without a place to run.
+            e.HasOne<Worker>().WithMany().HasForeignKey(x => x.WorkerId).OnDelete(DeleteBehavior.SetNull);
+            e.HasMany(x => x.Processes).WithOne().HasForeignKey(p => p.ProjectId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<EnvironmentProcess>(e =>
+        {
+            e.Property(p => p.Name).HasMaxLength(EnvironmentProcess.NameMaxLength);
+            e.Property(p => p.Command).HasMaxLength(EnvironmentProcess.CommandMaxLength);
+            e.Property(p => p.Directory).HasMaxLength(EnvironmentProcess.DirectoryMaxLength);
+            e.HasIndex(p => p.ProjectId);
         });
 
         b.Entity<WorkerPairing>(e =>

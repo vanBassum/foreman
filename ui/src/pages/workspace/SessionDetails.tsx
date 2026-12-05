@@ -8,10 +8,12 @@ import {
   FolderGit2,
   GitBranch,
   Plus,
+  Server,
   Square,
   Trash2,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Link } from "react-router-dom"
 
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -32,7 +34,6 @@ import { ApiError } from "@/lib/api"
 import {
   archiveSession,
   deleteSession,
-  useMessages,
   restoreSession,
   setSessionGoal,
   stopSession,
@@ -294,6 +295,8 @@ export function SessionInfo({
         )}
       </Block>
 
+      <SessionApps session={session} messages={messages} />
+
       <Block title={t("details.session")}>
         <Row label={t("details.started")}>{clock(session.createdAt)}</Row>
         <Row label={t("details.startedBy")}>
@@ -387,55 +390,47 @@ export function SessionInfo({
   )
 }
 
-/** Every project, in the apps' and terminals' choice of project. */
-export const ALL_PROJECTS = "all"
-
 /**
- * The apps of a project (or of all), on whichever worker they run. With the
- * session in front of that project, also the ports its agent mentioned and
- * a box for any other port of its worker.
+ * The session's apps: what it runs of its own (in its folder, on its branch),
+ * the localhost addresses its agent mentioned, and any other port of its
+ * worker. The project's apps run in its environment: a link leads there.
  */
-export function ProjectApps({
-  projectId,
-  front,
-}: {
-  projectId: string
-  front?: Session
-}) {
-  const ofFront =
-    front && (projectId === ALL_PROJECTS || front.projectId === projectId)
-      ? front
-      : undefined
-  return (
-    <div className="h-full overflow-y-auto">
-      {ofFront ? (
-        <AppsWithSession projectId={projectId} session={ofFront} />
-      ) : (
-        <Apps projectId={projectId} worker={null} messages={[]} />
-      )}
-    </div>
-  )
-}
-
-function AppsWithSession({
-  projectId,
+function SessionApps({
   session,
+  messages,
 }: {
-  projectId: string
   session: Session
+  messages: Message[]
 }) {
-  const messages = useMessages(session.id).data ?? []
+  const { t } = useTranslation()
+  const { processes } = useWorkspace()
   const { worker } = useSessionWorker(session)
+  const own = processes.filter((p) => p.sessionId === session.id)
+  // What the environment serves is not mentioned again.
+  const served = processes.filter(
+    (p) =>
+      p.projectId === session.projectId &&
+      (p.sessionId === null || p.sessionId === session.id)
+  )
   return (
     <Apps
-      projectId={projectId}
+      own={own}
+      served={served}
       worker={worker ? { id: worker.id, mine: worker.mine } : null}
       messages={messages}
-    />
+    >
+      <Link
+        to={`/projects/${encodeURIComponent(session.projectId)}/environment`}
+        className="flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+      >
+        <Server className="size-3.5" />
+        {t("details.environment")}
+      </Link>
+    </Apps>
   )
 }
 
-function AppLink({
+export function AppLink({
   workerId,
   port,
   label,
@@ -464,43 +459,37 @@ function AppLink({
 }
 
 /**
- * The apps of the session's project, opened through Foreman in a new tab:
- * what its processes listen on (the daemon reads their addresses from their
- * output), the localhost addresses the agent mentioned, and any other port.
+ * Apps opened through Foreman in a new tab: what the processes listen on
+ * (the daemon reads their addresses from their output), the localhost
+ * addresses the agent mentioned, and any other port.
  */
 function Apps({
-  projectId,
+  own,
+  served,
   worker,
   messages,
+  children,
 }: {
-  projectId: string
-  /** The worker of the session in front, for the ports it mentioned and any other port; on someone else's only the project's processes open. */
+  own: Process[]
+  /** Processes whose ports are not offered again as mentioned. */
+  served: Process[]
+  /** The worker of the session, for the ports it mentioned and any other port; on someone else's only the project's processes open. */
   worker: { id: string; mine: boolean } | null
   messages: Message[]
+  /** Below the apps. */
+  children?: ReactNode
 }) {
   const { t } = useTranslation()
-  const { processes, sessions, projects } = useWorkspace()
   const [port, setPort] = useState("")
   const [asking, setAsking] = useState(false)
-  const all = projectId === ALL_PROJECTS
-  const own = all
-    ? processes
-    : processes.filter((p) => p.projectId === projectId)
   const mine = worker?.mine ?? false
   const workerId = worker?.id ?? ""
-  // One in a session's folder runs that session's branch: say whose; with all projects, also which.
-  const label = (p: Process) => {
-    const session = p.sessionId && sessions.find((s) => s.id === p.sessionId)
-    const project = all && projects.find((x) => x.id === p.projectId)
-    return [project && project.name, p.name, session && session.title]
-      .filter(Boolean)
-      .join(" · ")
-  }
-  const served = new Set(
-    own.filter((p) => p.status === "running").flatMap((p) => p.ports)
+  const label = (p: Process) => p.name
+  const listening = new Set(
+    served.filter((p) => p.status === "running").flatMap((p) => p.ports)
   )
   const mentioned = mine
-    ? mentionedPorts(messages).filter((p) => !served.has(p))
+    ? mentionedPorts(messages).filter((p) => !listening.has(p))
     : []
   const valid =
     /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535
@@ -590,6 +579,7 @@ function Apps({
           {t("details.otherPort")}
         </button>
       )}
+      {children}
     </Block>
   )
 }

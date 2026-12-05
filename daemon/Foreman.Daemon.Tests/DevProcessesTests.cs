@@ -88,16 +88,20 @@ public sealed class DevProcessesTests : IDisposable
     }
 
     [Fact]
-    public async Task A_name_belongs_to_the_project_so_starting_it_in_another_folder_replaces_it()
+    public async Task A_name_is_the_environments_or_a_sessions_own_and_starting_it_in_another_folder_replaces_it()
     {
         var other = Directory.CreateDirectory(Path.Combine(_folder, "other")).FullName;
-        var first = _processes.Start(_project, _session, _folder, "tool", "exit 0");
-        await Until(() => first.Status != DevProcessStatus.Running);
+        var own = _processes.Start(_project, _session, _folder, "tool", "exit 0");
+        var environment = _processes.Start(_project, null, _folder, "tool", "exit 0");
+        await Until(() => own.Status != DevProcessStatus.Running && environment.Status != DevProcessStatus.Running);
+        // The session's own does not take the environment's place, nor the other way round.
+        Assert.NotSame(own, environment);
+        Assert.Same(own, _processes.Find(_project, _session, "TOOL"));
+        Assert.Same(environment, _processes.Find(_project, null, "TOOL"));
 
-        var second = _processes.Start(_project, null, other, "tool", "exit 0");
-        Assert.NotSame(first, second);
-        Assert.Same(second, Assert.Single(_processes.List(_project)));
-        Assert.Same(second, _processes.Find(_project, "TOOL"));
-        Assert.Null(second.SessionId);
+        var moved = _processes.Start(_project, null, other, "tool", "exit 0");
+        Assert.NotSame(environment, moved);
+        Assert.Same(moved, Assert.Single(_processes.OfEnvironment(_project)));
+        Assert.Equal(2, _processes.List(_project).Count);
     }
 }

@@ -57,6 +57,7 @@ builder.Services.AddSingleton<SessionAttachments>();
 builder.Services.AddSingleton<SessionRunner>();
 builder.Services.AddSingleton<AppTunnel>();
 builder.Services.AddSingleton<DevProcesses>();
+builder.Services.AddSingleton<EnvironmentRunner>();
 builder.Services.AddSingleton<Updater>();
 builder.Services.AddSingleton(sp => new UsageMonitor(sp.GetRequiredService<DaemonOptions>(), sp.GetRequiredService<ILogger<UsageMonitor>>()));
 // Started before the daemon takes work: every turn of Claude Code gets its tools.

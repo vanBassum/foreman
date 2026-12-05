@@ -25,6 +25,17 @@ public sealed record GoalInput(string? Title, string? Description, GoalStatus? S
 /// <summary><see cref="AttachmentIds"/>: uploads to the session's project that go with it; with any, the text may be empty.</summary>
 public sealed record SendInput(string? Text, Guid[]? AttachmentIds = null);
 
+/// <summary>Null: the environment runs nowhere.</summary>
+public sealed record EnvironmentWorkerInput(Guid? WorkerId);
+
+/// <summary>
+/// What the environment is to run: <see cref="Ref"/>, or the branch of
+/// <see cref="SessionId"/>; neither: the default branch. Of one repository, or all.
+/// </summary>
+public sealed record EnvironmentRefInput(string? Ref, Guid? RepositoryId = null, Guid? SessionId = null);
+
+public sealed record EnvironmentProcessInput(string? Name, string? Command, string? Directory);
+
 /// <summary>Approve for an approval, Answer for a question.</summary>
 public sealed record AnswerInput(bool? Approve, string? Answer);
 
@@ -178,6 +189,44 @@ public static class WorkspaceEndpoints
                 Results.Ok(await ws.Answer(Acting.From(http.User), id, input.Approve, input.Answer, ct)))
             .WithName("Session_Answer")
             .Produces<SessionDto>();
+
+        /* ------------------- the project's development environment ------------------- */
+
+        group.MapGet("/projects/{id:guid}/environment", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.GetEnvironment(Acting.From(http.User), id, ct)))
+            .WithName("Environment_Get")
+            .Produces<EnvironmentDto>();
+
+        group.MapPut("/projects/{id:guid}/environment/worker", async (Guid id, EnvironmentWorkerInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.SetEnvironmentWorker(Acting.From(http.User), id, input.WorkerId, ct)))
+            .WithName("Environment_SetWorker")
+            .Produces<EnvironmentDto>();
+
+        group.MapPost("/projects/{id:guid}/environment/run", async (Guid id, EnvironmentRefInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.RunInEnvironment(Acting.From(http.User), id, input.Ref, input.RepositoryId, input.SessionId, ct)))
+            .WithName("Environment_Run")
+            .Produces<EnvironmentDto>();
+
+        group.MapPost("/projects/{id:guid}/environment/refresh", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.RefreshEnvironment(Acting.From(http.User), id, ct)))
+            .WithName("Environment_Refresh")
+            .Produces<EnvironmentDto>();
+
+        group.MapPost("/projects/{id:guid}/environment/processes", async (Guid id, EnvironmentProcessInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.SetEnvironmentProcess(Acting.From(http.User), id, null, input.Name, input.Command, input.Directory, ct)))
+            .WithName("Environment_AddProcess")
+            .Produces<EnvironmentDto>();
+
+        group.MapPut("/projects/{id:guid}/environment/processes/{processId:guid}", async (Guid id, Guid processId, EnvironmentProcessInput input, HttpContext http,
+                WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.SetEnvironmentProcess(Acting.From(http.User), id, processId, input.Name, input.Command, input.Directory, ct)))
+            .WithName("Environment_UpdateProcess")
+            .Produces<EnvironmentDto>();
+
+        group.MapDelete("/projects/{id:guid}/environment/processes/{processId:guid}", async (Guid id, Guid processId, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.RemoveEnvironmentProcess(Acting.From(http.User), id, processId.ToString(), ct)))
+            .WithName("Environment_RemoveProcess")
+            .Produces<EnvironmentDto>();
 
         return app;
     }
