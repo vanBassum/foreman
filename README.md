@@ -68,6 +68,7 @@ The tools (`api/Foreman.Api/Mcp/ForemanTools.cs`) let an AI do on the user's beh
 - goals: `list_goals` (by project, status or text), `get_goal` (with its sessions), `create_goal`, `update_goal`, `delete_goal`, `link_session_to_goal`, `unlink_session_from_goal`
 - sessions: `list_sessions`, `get_session`, `start_session` (optionally on one worker, towards one goal), `send_message` (also resumes an idle or failed session), `answer_session`
 - processes: `list_processes` (with a link per port to open the app in the user's browser), `app_link` (a 15-minute link the AI can fetch or browse itself, to test an app), `process_output`, `stop_process`, `restart_process`, `remove_process`
+- attachments: `start_session` and `send_message` take files (see "Attachments" below), `upload_link`, `read_attachment`
 - `who_am_i`
 
 Pairing a worker stays with the person at the machine. What an AI does shows in the UI as done by that AI for that user.
@@ -82,6 +83,48 @@ Projects, their git repositories, workers, checkouts and coding-agent sessions l
 - **Goals** are what a project means to reach: a title, a description and a status (open, in progress, done, cancelled) that people (or their AI) set; nothing sets it for them. A session can work towards one goal of its project, a goal has any number of sessions, and a session without a goal is fine. Clicking a project in the menu opens its overview: the goals, each with its sessions and how many of them are queued, running, waiting, idle or failed. Everyone in the project sees and changes its goals, as with its sessions. Deleting a goal leaves its sessions, without a goal. No tasks, order or planning on purpose.
 - **How many sessions run at once** on a worker is its owner's to set (**Settings → Workers**, or `set_worker_limit`), 1 to 8. Without it, the worker's own `Capacity` holds (2 unless configured). The limit counts from the worker's next poll: a lower one lets running sessions finish and keeps the rest queued, a higher one lets more in. Foreman holds it when it hands out work: a poll locks its worker's row until it has counted what runs and taken what fits, so two polls at once never fill the same place. A waiting session holds its place.
 - The UI polls `GET /api/workspace` every 5 seconds and an open session's messages every 3 seconds.
+
+## Attachments
+
+A message (the first of a session, or a later one) can carry files: screenshots, logs, documents. The agent gets the files themselves, not just their names.
+
+- **In the UI**: paste an image (Ctrl+V; a paste that also carries text pastes the text), drop files on the message box, or use the paperclip (on a phone: photos, camera or files). Each file uploads at once with its progress, a preview, its name and size; one can be removed (its upload is deleted) or retried. The message goes once all files are uploaded; text is optional when there are files. In the chat, images show as thumbnails that open large, other files as downloads.
+- **Storage**: in the database (`Attachments` for metadata, `AttachmentContents` for the bytes), deleted with their message, session or project. An upload is the uploader's alone until it is sent with a message; then everyone in the project can read it. One never sent is deleted after 24 hours.
+- **Limits** (`api/Foreman.Api/Workspace/Attachments.cs`): 20 MB a file, 10 files and 50 MB a message, 200 MB of unsent uploads per user. Names are cleaned (last path segment only, no control characters, none Windows refuses, no device names, at most 120 characters). The type of an image is read from its bytes (PNG, JPEG, GIF, WebP); anything else, SVG and HTML included, is served as a download (`Content-Disposition: attachment`, `nosniff`).
+- **HTTP**: `POST /api/projects/{id}/attachments?name=…` (raw body or multipart, cookie + CSRF header) → `{id, name, contentType, size, image}`; `GET /api/attachments/{id}` (`?download=true` to save), `DELETE /api/attachments/{id}` (unsent only). Send them with `attachmentIds` in `POST /api/sessions` or `POST /api/sessions/{id}/messages`. Someone outside the project, or an unsent upload of someone else, answers 404.
+- **Workers**: the daemon announces `features: ["attachments"]` in its poll; a job's message then lists its files with a SHA-256, and the daemon downloads each (`GET /api/worker/attachments/{id}`, only for a session running or waiting on that worker) into the session folder; see `daemon/README.md`. An older daemon gets the message with a note that files came with it and the worker must be updated.
+
+### Over MCP
+
+`start_session` and `send_message` take two optional arrays. An AI can only pass a file it can actually reach; a path on its own machine or in its sandbox (`/mnt/data/…`, `C:\…`, `file:`, `sandbox:`) is refused with `local_path_not_supported`, as Foreman cannot read it.
+
+- `files`: **ChatGPT** (Apps SDK). Both tools declare `_meta["openai/fileParams"] = ["files"]`, so ChatGPT fills it with the files the user gave it: `{"download_url": "...", "file_id": "...", "mime_type": "...", "file_name": "..."}`. Foreman downloads each `download_url` once, with the same protections as a URL below.
+- `attachments`: any client, each item one of:
+  - `{"url": "https://…", "name": "optional"}`: Foreman fetches it. https on port 443 only, no credentials in the URL; every address the name resolves to must be public (no private, loopback, link-local or metadata addresses, IPv6 ULA, mapped or NAT64 forms), and the connection goes to the address that was checked; at most 3 redirects, each checked again; 30 s and 20 MB at most. Logs carry the host only, never the URL's path or query.
+  - `{"contentBase64": "…", "name": "error.log", "contentType": "text/plain"}`: a small file inline, at most 5 MB.
+  - `{"attachmentId": "…"}`: an upload through `upload_link`, for an AI that can run `curl` or a script. `upload_link(project)` gives a URL that works for 15 minutes without any other sign-in; it only adds unsent uploads for that user and project.
+- `read_attachment(attachmentId)`: a file of a session's message (`get_session` lists them per message): an image up to 5 MB as an image, text up to 256 KB as text, anything else described.
+
+Examples:
+
+```json
+{"name": "start_session", "arguments": {"project": "Foreman", "message": "Why does this page break?",
+  "attachments": [{"url": "https://example.com/screenshot.png"}]}}
+
+{"name": "send_message", "arguments": {"sessionId": "…", "text": "Here is the log.",
+  "attachments": [{"name": "build.log", "contentType": "text/plain", "contentBase64": "ZXJyb3I6IC4uLg=="}]}}
+
+{"name": "send_message", "arguments": {"sessionId": "…", "text": "The user's screenshot.",
+  "files": [{"download_url": "https://files.oaiusercontent.com/…", "file_id": "file_…", "mime_type": "image/png", "file_name": "shot.png"}]}}
+```
+
+```sh
+# upload_link → {"url": "https://foreman.example/api/attachments/upload/…", "expiresAt": …, "maxSize": 20971520, "howTo": …}
+curl -F "file=@screenshot.png" "$URL"   # → {"id": "…", "name": "screenshot.png", …}
+# then: send_message with "attachments": [{"attachmentId": "<id>"}]
+```
+
+Not supported: Claude.ai's own file upload to MCP tools (an experimental extension of a later MCP revision, for listed connectors; the C# MCP SDK has no support for it yet). In Claude.ai, pass a URL, inline content or an `upload_link` upload.
 
 ## Claude usage
 
