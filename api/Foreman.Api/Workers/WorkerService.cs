@@ -242,6 +242,7 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
 
         var queued = await db.AgentSessions
             .Where(s => s.Status == AgentSessionStatus.Queued
+                && !runningIds.Contains(s.Id)
                 && (s.WorkerId == workerId
                     || (s.WorkerId == null && (s.StartedByUserId == worker.OwnerUserId
                         || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))

@@ -814,12 +814,18 @@ public sealed partial class WorkspaceService(
                 break;
             case AgentSessionStatus.Queued or AgentSessionStatus.Waiting:
                 var last = await db.SessionMessages.Where(m => m.SessionId == sessionId).MaxAsync(m => (long?)m.Id, ct) ?? 0;
-                session.HandledThroughMessageId = Math.Max(session.HandledThroughMessageId, last);
-                session.Status = AgentSessionStatus.Idle;
-                session.WaitKind = null;
-                session.WaitText = null;
-                session.UpdatedAt = Now;
-                await db.SaveChangesAsync(ct);
+                var was = session.Status;
+                // Conditional, so a worker that takes the session at this moment never runs what was stopped:
+                // either the stop wins, or the session is running and the worker is asked to stop it.
+                var stopped = await db.AgentSessions
+                    .Where(s => s.Id == sessionId && s.Status == was)
+                    .ExecuteUpdateAsync(u => u
+                        .SetProperty(s => s.HandledThroughMessageId, Math.Max(session.HandledThroughMessageId, last))
+                        .SetProperty(s => s.Status, AgentSessionStatus.Idle)
+                        .SetProperty(s => s.WaitKind, (WaitKind?)null)
+                        .SetProperty(s => s.WaitText, (string?)null)
+                        .SetProperty(s => s.UpdatedAt, Now), ct);
+                if (stopped == 0) stops.Ask(session.Id);
                 break;
             default:
                 throw WorkspaceException.Conflict("not_running");
