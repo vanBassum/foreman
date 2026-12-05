@@ -7,11 +7,13 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Foreman.Api.Data;
 using Foreman.Api.Endpoints;
 using Foreman.Api.Mcp;
 using Foreman.Api.Workspace;
+using Foreman.Api.Workers;
 
 namespace Foreman.Api.Tests;
 
@@ -235,6 +237,120 @@ public class McpTests : IDisposable
         Assert.Equal("laptop", renamed["name"]!.GetValue<string>());
         await Tool(token, "remove_worker", new { worker = "laptop" });
         Assert.Empty((await Tool(token, "list_workers"))!.AsArray());
+    }
+
+    [Fact]
+    public async Task An_ai_chooses_the_model_and_context_limit_of_a_session()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        await Tool(token, "create_project", new { name = "SourFace" });
+
+        var options = (await Tool(token, "list_models"))!;
+        Assert.Equal(("claude-opus-5-5", "medium", 200_000),
+            (options["defaultModel"]!.GetValue<string>(), options["defaultEffort"]!.GetValue<string>(), options["defaultContextLimit"]!.GetValue<int>()));
+        Assert.Equal(["low", "medium", "high", "xhigh", "max"], options["efforts"]!.AsArray().Select(e => e!["id"]!.GetValue<string>()));
+        Assert.Contains("claude-sonnet-5-5", options["models"]!.AsArray().Select(m => m!["id"]!.GetValue<string>()));
+        Assert.Contains(1_000_000, options["contextLimits"]!.AsArray().Select(l => l!["tokens"]!.GetValue<int>()));
+
+        var plain = (await Tool(token, "start_session", new { project = "SourFace", message = "Go." }))!;
+        Assert.Equal(("claude-opus-5-5", 200_000, "medium"),
+            (plain["model"]!.GetValue<string>(), plain["contextLimit"]!.GetValue<int>(), plain["effort"]!.GetValue<string>()));
+        Assert.Equal(0, plain["usage"]!["calls"]!.GetValue<int>());
+
+        var chosen = (await Tool(token, "start_session", new { project = "SourFace", message = "Go.", model = "Sonnet", contextLimit = 1_000_000, effort = "X-High" }))!;
+        Assert.Equal(("claude-sonnet-5-5", 1_000_000, "xhigh"),
+            (chosen["model"]!.GetValue<string>(), chosen["contextLimit"]!.GetValue<int>(), chosen["effort"]!.GetValue<string>()));
+        Assert.Contains("effort_invalid", await ToolError(token, "start_session", new { project = "SourFace", message = "Go.", effort = "extreme" }));
+        Assert.Contains("model_invalid", await ToolError(token, "start_session", new { project = "SourFace", message = "Go.", model = "gpt-5" }));
+        Assert.Contains("context_limit_invalid", await ToolError(token, "start_session", new { project = "SourFace", message = "Go.", contextLimit = 50_000 }));
+
+        // Changed for the next turn; what is left out stays.
+        var id = plain["id"]!.GetValue<Guid>();
+        var changed = (await Tool(token, "set_session_model", new { sessionId = id, contextLimit = 100_000 }))!;
+        Assert.Equal(("claude-opus-5-5", 100_000), (changed["model"]!.GetValue<string>(), changed["contextLimit"]!.GetValue<int>()));
+        changed = (await Tool(token, "set_session_model", new { sessionId = id, model = "claude-haiku-5-5", effort = "low" }))!;
+        Assert.Equal(("claude-haiku-5-5", 100_000, "low"),
+            (changed["model"]!.GetValue<string>(), changed["contextLimit"]!.GetValue<int>(), changed["effort"]!.GetValue<string>()));
+
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("session_not_found", await ToolError(bobs, "set_session_model", new { sessionId = id, model = "opus" }));
+    }
+
+    [Fact]
+    public async Task An_ai_deletes_a_session_it_no_longer_needs()
+    {
+        var ann = await Connect(await Join("ann@example.com"));
+        var bob = await Connect(await Join("bob@example.com"));
+        await Tool(ann, "create_project", new { name = "SourFace" });
+        await Tool(ann, "share_project", new { project = "SourFace", email = "bob@example.com" });
+        var anns = (await Tool(ann, "start_session", new { project = "SourFace", message = "Try." }))!["id"]!.GetValue<Guid>();
+        var bobs = (await Tool(bob, "start_session", new { project = "SourFace", message = "Mine." }))!["id"]!.GetValue<Guid>();
+        var other = await Connect(await Join("cas@example.com"));
+
+        // Only whoever started it, or the project's owner; someone outside does not even see it.
+        Assert.Contains("owner_only", await ToolError(bob, "delete_session", new { sessionId = anns }));
+        Assert.Contains("session_not_found", await ToolError(other, "delete_session", new { sessionId = anns }));
+
+        // Not while its agent runs.
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ForemanDbContext>();
+            (await db.AgentSessions.SingleAsync(s => s.Id == bobs)).Status = AgentSessionStatus.Running;
+            await db.SaveChangesAsync();
+        }
+        Assert.Contains("session_running", await ToolError(ann, "delete_session", new { sessionId = bobs }));
+
+        await Tool(ann, "delete_session", new { sessionId = anns });
+        Assert.Contains("session_not_found", await ToolError(ann, "get_session", new { sessionId = anns }));
+        Assert.Equal(bobs, Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!["id"]!.GetValue<Guid>());
+    }
+
+    [Fact]
+    public async Task An_ai_archives_and_restores_a_session_and_stops_one_that_waits_its_turn()
+    {
+        var ann = await Connect(await Join("ann@example.com"));
+        await Tool(ann, "create_project", new { name = "SourFace" });
+        var id = (await Tool(ann, "start_session", new { project = "SourFace", message = "Try." }))!["id"]!.GetValue<Guid>();
+
+        // Queued: only stopped first, and then nothing of it runs.
+        Assert.Contains("session_active", await ToolError(ann, "archive_session", new { sessionId = id }));
+        var stopped = (await Tool(ann, "stop_session", new { sessionId = id }))!;
+        Assert.Equal(("Idle", false), (stopped["status"]!.GetValue<string>(), stopped["stopping"]!.GetValue<bool>()));
+        Assert.Contains("not_running", await ToolError(ann, "stop_session", new { sessionId = id }));
+
+        var archived = (await Tool(ann, "archive_session", new { sessionId = id }))!;
+        Assert.NotNull(archived["archivedAt"]);
+        Assert.Empty((await Tool(ann, "list_sessions"))!.AsArray());
+        Assert.Equal(id, Assert.Single((await Tool(ann, "list_sessions", new { archived = true }))!.AsArray())!["id"]!.GetValue<Guid>());
+
+        Assert.Null((await Tool(ann, "restore_session", new { sessionId = id }))!["archivedAt"]);
+        await Tool(ann, "archive_session", new { sessionId = id });
+        // A new message brings it back, to work on.
+        await Tool(ann, "send_message", new { sessionId = id, text = "Go on." });
+        var back = Assert.Single((await Tool(ann, "list_sessions"))!.AsArray())!;
+        Assert.Equal(("Queued", true), (back["status"]!.GetValue<string>(), back["archivedAt"] is null));
+    }
+
+    [Fact]
+    public async Task An_ai_reads_the_subscription_usage_of_the_users_own_workers()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        var worker = await AddWorker(p, "desk");
+        var at = _factory.Clock.GetUtcNow();
+        _factory.Services.GetRequiredService<WorkerUsage>().Reported(worker,
+            new UsageReportInput([new UsageWindowInput("session", null, 62.5, at.AddHours(2), null, at)]));
+
+        var usage = Assert.Single((await Tool(token, "get_usage"))!.AsArray())!;
+        Assert.Equal("desk", usage["workerName"]!.GetValue<string>());
+        var window = Assert.Single(usage["usage"]!["windows"]!.AsArray())!;
+        Assert.Equal(("session", 62.5), (window["kind"]!.GetValue<string>(), window["percent"]!.GetValue<double>()));
+        // Two of the five hours left: evenly spent it would be at 60%, so 2.5 points ahead.
+        Assert.Equal((60.0, 2.5), (window["evenPacePercent"]!.GetValue<double>(), window["aheadPoints"]!.GetValue<double>()));
+
+        var bob = await Connect(await Join("bob@example.com"));
+        Assert.Empty((await Tool(bob, "get_usage"))!.AsArray());
     }
 
     [Fact]

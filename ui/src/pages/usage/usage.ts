@@ -84,6 +84,26 @@ export function windowState(window: UsageWindow, now: number): WindowState {
   return "current"
 }
 
+/** How long a window of each kind lasts; kinds not known here have no pace. */
+const WINDOW_MS: Record<string, number> = {
+  session: 5 * 60 * 60_000,
+  weekly_all: 7 * 24 * 60 * 60_000,
+  weekly_scoped: 7 * 24 * 60 * 60_000,
+}
+
+/**
+ * Where the usage would be now, 0 to 100, had the limit been spent evenly
+ * over the window: the share of the window gone by. Null when its length or
+ * its reset is not known, or it has started over since it was read.
+ */
+export function pace(window: UsageWindow, now: number): number | null {
+  const length = WINDOW_MS[window.kind]
+  if (!length || !window.resetsAt) return null
+  const left = Date.parse(window.resetsAt) - now
+  if (left <= 0) return null
+  return Math.min(100, Math.max(0, (1 - left / length) * 100))
+}
+
 export type Level = "normal" | "warning" | "critical"
 
 /** How close to the limit: Claude Code's severity where it gave one, else the percentage. */

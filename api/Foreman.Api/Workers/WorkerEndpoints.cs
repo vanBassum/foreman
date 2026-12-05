@@ -37,7 +37,19 @@ public sealed record FinishInput(
     bool Failed,
     string? Error,
     int? ContextTokens = null,
-    int? ContextWindow = null);
+    int? ContextWindow = null,
+    TurnUsageInput? Usage = null,
+    bool Stopped = false);
+
+/// <summary>What the agent used in one turn, its subagents included.</summary>
+/// <param name="PeakContextTokens">The most its context held at one call of the turn.</param>
+public sealed record TurnUsageInput(
+    int Calls,
+    long InputTokens,
+    long OutputTokens,
+    long CacheReadTokens,
+    long CacheWriteTokens,
+    int? PeakContextTokens = null);
 
 /// <summary>An RFC 8628 style error for the daemon's pairing poll.</summary>
 public sealed record PairingErrorDto([property: JsonPropertyName("error")] string Error);
@@ -63,6 +75,7 @@ public static class WorkerEndpoints
         services.AddSingleton<WorkerProcesses>();
         services.AddSingleton<WorkerReleases>();
         services.AddSingleton<WorkerUsage>();
+        services.AddSingleton<SessionStops>();
         return services;
     }
 
@@ -188,14 +201,18 @@ public static class WorkerEndpoints
 
         var daemon = app.MapGroup(DaemonPath).WithTags("Worker").RequireAuthorization(WorkerTokenHandler.Policy).AddEndpointFilter(Refusals);
 
-        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, WorkerProcesses processes, WorkerUsage usage, CancellationToken ct) =>
+        daemon.MapPost("/poll", async (PollInput input, HttpContext http, WorkerService workers, WorkerProcesses processes, WorkerUsage usage, SessionStops stops, CancellationToken ct) =>
             {
                 var workerId = WorkerTokenHandler.GetWorkerId(http.User);
                 usage.Reported(workerId, input.Usage);
                 var result = await workers.Poll(workerId, input.Capacity, input.Running ?? [], ct, input.Features);
                 var reported = input.Processes ?? [];
                 var projectOf = await workers.ProjectsOf(reported.Where(p => p.ProjectId is null && p.SessionId is not null).Select(p => p.SessionId!.Value), ct);
-                return Results.Ok(result with { Commands = processes.Reported(workerId, reported, projectOf) });
+                return Results.Ok(result with
+                {
+                    Commands = processes.Reported(workerId, reported, projectOf),
+                    Stops = stops.Among(input.Running ?? []),
+                });
             })
             .WithName("Worker_Poll")
             .Produces<PollResultDto>();
@@ -210,10 +227,11 @@ public static class WorkerEndpoints
             .WithName("Worker_AddMessage")
             .Produces<AgentMessageResultDto>();
 
-        daemon.MapPost("/sessions/{id:guid}/finish", async (Guid id, FinishInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+        daemon.MapPost("/sessions/{id:guid}/finish", async (Guid id, FinishInput input, HttpContext http, WorkerService workers, SessionStops stops, CancellationToken ct) =>
             {
-                await workers.Finish(WorkerTokenHandler.GetWorkerId(http.User), id, input.HandledThrough, input.AgentSessionId, input.Failed, input.Error, ct);
-                await workers.ReportContext(WorkerTokenHandler.GetWorkerId(http.User), id, input.ContextTokens, input.ContextWindow, ct);
+                await workers.Finish(WorkerTokenHandler.GetWorkerId(http.User), id, input.HandledThrough, input.AgentSessionId, input.Failed, input.Error, ct, input.Stopped);
+                stops.Done(id);
+                await workers.ReportContext(WorkerTokenHandler.GetWorkerId(http.User), id, input.ContextTokens, input.ContextWindow, ct, input.Usage);
                 return Results.NoContent();
             })
             .WithName("Worker_Finish");

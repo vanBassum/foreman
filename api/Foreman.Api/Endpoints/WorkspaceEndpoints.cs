@@ -110,13 +110,36 @@ public static class WorkspaceEndpoints
             .WithName("Repository_Delete");
 
         group.MapPost("/sessions", async (StartSessionInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
-                Results.Ok(await ws.StartSession(Acting.From(http.User), input.ProjectId, input.WorkerId, input.Title, input.Message, ct, input.GoalId, input.AttachmentIds)))
+                Results.Ok(await ws.StartSession(Acting.From(http.User), input.ProjectId, input.WorkerId, input.Title, input.Message, ct, input.GoalId,
+                    attachmentIds: input.AttachmentIds)))
             .WithName("Session_Start")
             .Produces<SessionDto>();
 
         group.MapPut("/sessions/{id:guid}/goal", async (Guid id, SessionGoalInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
                 Results.Ok(await ws.SetSessionGoal(Acting.From(http.User), id, input.GoalId, ct)))
             .WithName("Session_SetGoal")
+            .Produces<SessionDto>();
+
+        group.MapDelete("/sessions/{id:guid}", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+            {
+                await ws.DeleteSession(Acting.From(http.User), id, ct);
+                return Results.NoContent();
+            })
+            .WithName("Session_Delete");
+
+        group.MapPost("/sessions/{id:guid}/stop", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.StopSession(Acting.From(http.User), id, ct)))
+            .WithName("Session_Stop")
+            .Produces<SessionDto>();
+
+        group.MapPost("/sessions/{id:guid}/archive", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.ArchiveSession(Acting.From(http.User), id, ct)))
+            .WithName("Session_Archive")
+            .Produces<SessionDto>();
+
+        group.MapPost("/sessions/{id:guid}/restore", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.RestoreSession(Acting.From(http.User), id, ct)))
+            .WithName("Session_Restore")
             .Produces<SessionDto>();
 
         group.MapPost("/projects/{id:guid}/goals", async (Guid id, GoalInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>

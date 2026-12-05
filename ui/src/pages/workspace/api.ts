@@ -217,5 +217,19 @@ export const updateGoal = (id: string, input: Partial<GoalInput>) =>
     body: input,
   })
 
+const sessionAction = (id: string, action: "stop" | "archive" | "restore") =>
+  apiFetch<Session>(`/api/sessions/${encodeURIComponent(id)}/${action}`, {
+    method: "POST",
+  })
+
+export const stopSession = (id: string) => sessionAction(id, "stop")
+export const archiveSession = (id: string) => sessionAction(id, "archive")
+export const restoreSession = (id: string) => sessionAction(id, "restore")
+
+export const deleteSession = (id: string) =>
+  apiFetch<void>(`/api/sessions/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  })
+
 export const deleteGoal = (id: string) =>
   apiFetch<void>(`/api/goals/${encodeURIComponent(id)}`, { method: "DELETE" })

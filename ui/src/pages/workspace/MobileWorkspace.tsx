@@ -19,12 +19,15 @@ import type { TranslationKey } from "@/i18n"
 import type { Session } from "./model"
 import { StatusBadge, StatusDot } from "./SessionBits"
 import { SessionView } from "./SessionView"
+import { ProjectApps } from "./SessionDetails"
 import {
   ALL,
   Files,
   OfSession,
+  ProjectSelect,
   Terminals,
-  useWorkerProcesses,
+  useProjectChoice,
+  useProjectProcesses,
   WorkerSelect,
 } from "./ToolPanel"
 import { useWorkspace } from "./WorkspaceProvider"
@@ -117,9 +120,34 @@ function SessionSwitcher({ active }: { active: Session | undefined }) {
 }
 
 /** Terminals and files: a worker to choose above them. */
-function PerWorker({ tab }: { tab: "terminal" | "files" }) {
+/** Apps and terminals of a project: the active session's, unless another is picked. */
+function PerProject({
+  tab,
+  front,
+}: {
+  tab: "apps" | "terminal"
+  front: Session | undefined
+}) {
+  const choice = useProjectChoice(front)
+  const processes = useProjectProcesses(choice.projectId)
+  return (
+    <>
+      <div className="flex shrink-0 justify-end border-b px-2 py-1.5">
+        <ProjectSelect choice={choice} className="h-8 w-full" />
+      </div>
+      <div className="min-h-0 flex-1">
+        {tab === "terminal" ? (
+          <Terminals processes={processes} />
+        ) : (
+          <ProjectApps projectId={choice.projectId} front={front} />
+        )}
+      </div>
+    </>
+  )
+}
+
+function PerWorker() {
   const [workerId, setWorkerId] = useState(ALL)
-  const processes = useWorkerProcesses(workerId)
   return (
     <>
       <div className="flex shrink-0 justify-end border-b px-2 py-1.5">
@@ -130,11 +158,7 @@ function PerWorker({ tab }: { tab: "terminal" | "files" }) {
         />
       </div>
       <div className="min-h-0 flex-1">
-        {tab === "terminal" ? (
-          <Terminals processes={processes} />
-        ) : (
-          <Files key={workerId} workerId={workerId} />
-        )}
+        <Files key={workerId} workerId={workerId} />
       </div>
     </>
   )
@@ -181,16 +205,16 @@ export function MobileWorkspace() {
             {active ? <SessionView session={active} header={false} /> : none}
           </TabsContent>
           <TabsContent value="apps" className={PANEL}>
-            {active ? <OfSession tool="apps" session={active} /> : none}
+            <PerProject tab="apps" front={active} />
           </TabsContent>
           <TabsContent value="terminal" className={PANEL}>
-            <PerWorker tab="terminal" />
+            <PerProject tab="terminal" front={active} />
           </TabsContent>
           <TabsContent value="files" className={PANEL}>
-            <PerWorker tab="files" />
+            <PerWorker />
           </TabsContent>
           <TabsContent value="info" className={PANEL}>
-            {active ? <OfSession tool="session" session={active} /> : none}
+            {active ? <OfSession session={active} /> : none}
           </TabsContent>
         </div>
       </Tabs>

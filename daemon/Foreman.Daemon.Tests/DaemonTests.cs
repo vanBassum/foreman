@@ -14,6 +14,14 @@ public sealed class AgentTranscriptTests
     private static string Text(string text) =>
         Json($"{{'type':'assistant','message':{{'content':[{{'type':'text','text':'{text}'}}]}}}}");
 
+    [Theory]
+    [InlineData(1_000_000, 400_000, 400_000)]
+    [InlineData(200_000, 400_000, 200_000)]
+    [InlineData(null, 400_000, 400_000)]
+    [InlineData(1_000_000, null, 1_000_000)]
+    public void The_reported_context_window_is_the_sessions_limit_when_smaller(int? model, int? limit, int? expected) =>
+        Assert.Equal(expected, SessionRunner.ContextWindow(model, limit));
+
     [Fact]
     public void It_knows_how_full_the_context_is_and_how_much_it_holds()
     {
@@ -29,6 +37,26 @@ public sealed class AgentTranscriptTests
             "'claude-haiku':{'inputTokens':10,'cacheReadInputTokens':0,'contextWindow':200000}," +
             "'claude-opus':{'inputTokens':900,'cacheReadInputTokens':40000,'contextWindow':1000000}}}"));
         Assert.Equal(1000000, transcript.ContextWindow);
+    }
+
+    [Fact]
+    public void It_adds_up_what_the_turn_used()
+    {
+        var transcript = new AgentTranscript(Folder);
+        Assert.Null(transcript.Usage);
+        // One call streams a line per block, its usage on each: counted once, as last given.
+        transcript.Read(Json("{'type':'assistant','message':{'id':'m1','usage':{'input_tokens':2,'cache_creation_input_tokens':1000,'cache_read_input_tokens':50000,'output_tokens':10},'content':[]}}"));
+        transcript.Read(Json("{'type':'assistant','message':{'id':'m1','usage':{'input_tokens':2,'cache_creation_input_tokens':1000,'cache_read_input_tokens':50000,'output_tokens':300},'content':[]}}"));
+        transcript.Read(Json("{'type':'assistant','message':{'id':'m2','usage':{'input_tokens':1,'cache_creation_input_tokens':500,'cache_read_input_tokens':51000,'output_tokens':100},'content':[]}}"));
+        // A subagent's call counts too, but not for the main context's peak.
+        transcript.Read(Json("{'type':'assistant','parent_tool_use_id':'t1','message':{'id':'s1','usage':{'input_tokens':5,'cache_read_input_tokens':90000,'output_tokens':5},'content':[]}}"));
+        Assert.Equal(new TurnUsage(3, 8, 405, 191000, 1500, 51601), transcript.Usage);
+
+        // The result's sum over every model wins: it knows calls the stream did not show.
+        transcript.Read(Json("{'type':'result','subtype':'success','result':'ok','modelUsage':{" +
+            "'claude-haiku':{'inputTokens':100,'outputTokens':50,'cacheReadInputTokens':0,'cacheCreationInputTokens':0}," +
+            "'claude-opus':{'inputTokens':8,'outputTokens':405,'cacheReadInputTokens':191000,'cacheCreationInputTokens':1500}}}"));
+        Assert.Equal(new TurnUsage(3, 108, 455, 191000, 1500, 51601), transcript.Usage);
     }
 
     [Fact]
@@ -115,6 +143,9 @@ public sealed class SessionRunnerTests
         var context = SessionRunner.Context(Job(), "foreman/abcd1234");
         Assert.Contains("api/, ui/", context);
         Assert.Contains("foreman/abcd1234", context);
+        // Through Foreman the person's browser reaches one port per link, never the worker's localhost.
+        Assert.Contains("relative path", context);
+        Assert.Contains("Files git ignores", context);
     }
 }
 

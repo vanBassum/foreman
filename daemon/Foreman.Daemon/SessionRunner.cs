@@ -11,7 +11,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
 {
     private const int ErrorTailLength = 2000;
 
-    public async Task Run(Job job, CancellationToken ct)
+    /// <param name="stop">Cancelled when someone stops the session in Foreman: the agent ends, and the turn finishes as stopped.</param>
+    public async Task Run(Job job, CancellationToken ct, CancellationToken stop = default)
     {
         var handled = job.Messages.Count > 0 ? job.Messages.Max(m => m.Id) : 0;
         string? agentSessionId = job.AgentSessionId;
@@ -26,10 +27,17 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 return;
             }
 
+            if (stop.IsCancellationRequested)
+            {
+                await client.Finish(job.SessionId, handled, agentSessionId, failed: false, error: null, ct, stopped: true);
+                return;
+            }
+
             var files = await attachments.Save(job, folder, ct);
-            var (failed, error, transcript) = await RunClaude(job, folder, branch, files, ct);
-            await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed, error, ct,
-                transcript.ContextTokens, transcript.ContextWindow);
+            var (failed, error, transcript) = await RunClaude(job, folder, branch, files, ct, stop);
+            var stopped = stop.IsCancellationRequested;
+            await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed && !stopped, stopped ? null : error, ct,
+                transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage, stopped);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -48,7 +56,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
     }
 
     private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch,
-        IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>> files, CancellationToken ct)
+        IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>> files, CancellationToken ct,
+        CancellationToken stop)
     {
         var arguments = new List<string>
         {
@@ -58,16 +67,24 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
             "--permission-mode", options.Claude.PermissionMode,
             "--append-system-prompt", Context(job, branch),
         };
-        if (!string.IsNullOrWhiteSpace(options.Claude.Model)) arguments.AddRange(["--model", options.Claude.Model]);
+        // The session's model; the daemon's own setting only for a Foreman that does not send one.
+        var model = !string.IsNullOrWhiteSpace(job.Model) ? job.Model : options.Claude.Model;
+        if (!string.IsNullOrWhiteSpace(model)) arguments.AddRange(["--model", model]);
+        // Wins over the effortLevel of the machine's Claude Code settings.
+        if (!string.IsNullOrWhiteSpace(job.Effort)) arguments.AddRange(["--effort", job.Effort]);
         if (job.AgentSessionId is { } resume) arguments.AddRange(["--resume", resume]);
         // The session's long-running processes, through the daemon's own MCP server.
         using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder, token => folders.PrepareProject(job, token)));
         arguments.AddRange(["--mcp-config", turnTools.ConfigPath]);
 
         logger.LogInformation("Session {Session}: Claude Code in {Folder}", job.SessionId, folder);
-        using var process = System.Diagnostics.Process.Start(Processes.StartInfo(options.Claude.Command, arguments, folder))
+        var startInfo = Processes.StartInfo(options.Claude.Command, arguments, folder);
+        // Claude Code compacts the conversation before it grows past this; the variable wins over any settings file.
+        if (job.ContextLimit is int limit and > 0) startInfo.Environment[AutoCompactWindowVariable] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using var process = System.Diagnostics.Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Could not start {options.Claude.Command}.");
         using var kill = ct.Register(() => Processes.Kill(process));
+        using var stopped = stop.Register(() => Processes.Kill(process));
 
         // The prompt goes in on stdin: no limit on its length, no quoting.
         await process.StandardInput.WriteAsync(Prompt(job, files));
@@ -99,6 +116,15 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         return (failed, error, transcript);
     }
 
+    internal const string AutoCompactWindowVariable = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
+    /// <summary>
+    /// The context the agent has: the model's window, as Claude Code reports it,
+    /// or the session's limit when that is smaller (Claude Code keeps to it, but reports the model's).
+    /// </summary>
+    internal static int? ContextWindow(int? modelWindow, int? limit) =>
+        limit is > 0 && (modelWindow is null || limit < modelWindow) ? limit : modelWindow;
+
     private Task Post(Guid sessionId, AgentMessage message, int? contextTokens, CancellationToken ct) =>
         client.AddMessage(sessionId, message.Text, message.Steps, ct, contextTokens);
 
@@ -128,14 +154,20 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         if (job.Repositories.Count > 0)
             context.Append("Your working folder holds the project's repositories, each in its own subfolder: ")
                 .Append(string.Join(", ", job.Repositories.Select(r => r.Name + "/")))
-                .Append($". Each is a git worktree on the branch {branch}, made for this session only.");
+                .Append($". Each is a git worktree on the branch {branch}, made for this session only. ")
+            .Append("Files git ignores (local settings such as appsettings.Development.json or .env) are not in it: when a server needs one, ")
+            .Append("copy it from another folder of the project next to yours (../main or another session's), or ask the person; never make up secrets.");
         else
             context.Append("The project has no repositories yet: your working folder is empty.");
         context.Append(" Start dev servers, APIs, tools and other long-running processes with the foreman MCP tools (start_process), never in the background yourself: ")
             .Append("they belong to the project and keep running after your turn, other sessions of the project see them too, ")
             .Append("and the person gets a link in Foreman to every localhost address a process prints, to open and test it. ")
             .Append("They run in the project's folder on the main branch, unless you pass folder \"session\" to try your own branch. ")
-            .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman.");
+            .Append("Let a server listen on localhost and print its address; a localhost address in your reply also opens through Foreman. ")
+            .Append("Each address opens on its own, one port per link, in the person's browser, often on another machine: ")
+            .Append("localhost in their browser is not this machine. So a web UI must never call its API at http://localhost:<port>: ")
+            .Append("let the UI's dev server proxy the API's path (Vite's server.proxy, say) and have the UI call it by a relative path, ")
+            .Append("so everything goes through the UI's one address, without CORS.");
         if (job.Title is { Length: > 0 } title)
             context.Append($" The session's title is \"{title}\". When the work has clearly moved on from what it says (a quick question that grew into a feature, say), ")
                 .Append("give the session a short new title with set_session_title.");

@@ -119,10 +119,20 @@ const STATUS_BADGE: Record<SessionStatus, string> = {
 export const CONTEXT_WARN = 0.5
 const CONTEXT_FULL = 0.8
 
-const tokens = (n: number) =>
-  n >= 1_000_000
-    ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
-    : `${Math.round(n / 1000)}k`
+/** "claude-opus-5-5" as "Opus 5.5"; an id it does not know as it is. */
+export function modelName(id: string) {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/.exec(id)
+  if (!m) return id
+  const family = m[1].charAt(0).toUpperCase() + m[1].slice(1)
+  return m[3] ? `${family} ${m[2]}.${m[3]}` : `${family} ${m[2]}`
+}
+
+export const tokens = (n: number) =>
+  n < 1000
+    ? `${n}`
+    : n >= 1_000_000
+      ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
+      : `${Math.round(n / 1000)}k`
 
 /**
  * How full the agent's context is: a small bar and "52k / 200k". Amber past

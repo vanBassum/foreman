@@ -61,7 +61,11 @@ public sealed record ActorDto(
 public sealed record WaitDto(WaitKind Kind, string Text);
 
 /// <param name="ContextTokens">How much of its context the agent's conversation fills; null until a worker reports it.</param>
-/// <param name="ContextWindow">How many tokens the agent's model holds.</param>
+/// <param name="ContextWindow">How many tokens the agent's context holds: the model's window, or the session's context limit when that is smaller.</param>
+/// <param name="Model">The model the agent runs on.</param>
+/// <param name="ContextLimit">How many tokens the agent's conversation may grow to before it is compacted.</param>
+/// <param name="Effort">How thoroughly the agent works: low, medium, high, xhigh or max.</param>
+/// <param name="Usage">What the agent has used so far, over all its turns.</param>
 public sealed record SessionDto(
     Guid Id,
     Guid ProjectId,
@@ -75,7 +79,29 @@ public sealed record SessionDto(
     DateTime UpdatedAt,
     int? ContextTokens = null,
     int? ContextWindow = null,
-    Guid? GoalId = null);
+    Guid? GoalId = null,
+    string Model = AgentModels.DefaultModel,
+    int ContextLimit = AgentModels.DefaultContextLimit,
+    string Effort = AgentModels.DefaultEffort,
+    SessionUsageDto? Usage = null,
+    DateTime? ArchivedAt = null,
+    bool Stopping = false);
+
+/// <summary>
+/// What a session's agent has used, over all its turns, as Claude Code reports it.
+/// Every call reads the whole conversation again, mostly from the prompt cache:
+/// <see cref="CacheReadTokens"/> grows with the number of calls times the context's size.
+/// </summary>
+/// <param name="Calls">Model calls, its subagents' included.</param>
+/// <param name="InputTokens">Input that was neither read from nor written to the prompt cache.</param>
+/// <param name="PeakContextTokens">The most the context has held at one call.</param>
+public sealed record SessionUsageDto(
+    int Calls,
+    long InputTokens,
+    long OutputTokens,
+    long CacheReadTokens,
+    long CacheWriteTokens,
+    int? PeakContextTokens);
 
 /// <param name="Attachments">The files that went with it; left out when none did.</param>
 public sealed record MessageDto(
@@ -151,7 +177,8 @@ public sealed partial class WorkspaceService(
     AuditLog audit,
     WorkerProcesses processes,
     WorkerUsage usage,
-    Forwarding.Forwarding forwarding)
+    Forwarding.Forwarding forwarding,
+    SessionStops stops)
 {
     /// <summary>A worker counts as online this long after its last sign of life.</summary>
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(60);
@@ -208,7 +235,7 @@ public sealed partial class WorkspaceService(
         var projects = await ListProjects(acting, ct);
         var workers = await ListWorkers(acting, ct);
         var checkouts = await ListCheckouts(acting, null, ct);
-        var sessions = await ListSessions(acting, null, null, ct);
+        var sessions = await ListSessions(acting, null, null, ct, archived: null);
         var processes = await ListProcesses(acting, null, null, null, ct);
         return new WorkspaceDto(projects, workers, checkouts, sessions, processes, await ListGoals(acting, null, null, null, ct));
     }
@@ -357,10 +384,13 @@ public sealed partial class WorkspaceService(
     }
 
     /// <summary>Newest change first.</summary>
-    public async Task<List<SessionDto>> ListSessions(Acting acting, Guid? projectId, AgentSessionStatus? status, CancellationToken ct)
+    /// <param name="archived">false: the active ones only; true: the archived ones only; null: both.</param>
+    public async Task<List<SessionDto>> ListSessions(Acting acting, Guid? projectId, AgentSessionStatus? status, CancellationToken ct,
+        bool? archived = false)
     {
         var query = Sessions(acting);
         if (projectId is { } p) query = query.Where(s => s.ProjectId == p);
+        if (archived is { } a) query = a ? query.Where(s => s.ArchivedAt != null) : query.Where(s => s.ArchivedAt == null);
         if (status is { } st) query = query.Where(s => s.Status == st);
         var sessions = await query.ToListAsync(ct);
         var names = await UserNames(sessions.Select(s => s.StartedByUserId), ct);
@@ -679,8 +709,12 @@ public sealed partial class WorkspaceService(
     /// <param name="goalId">A goal of the project the session works towards; null for none.</param>
     /// <param name="attachmentIds">The user's uploads to this project that go with the message; with any, the text may be empty.</param>
     public async Task<SessionDto> StartSession(Acting acting, Guid projectId, Guid? workerId, string? title, string? message, CancellationToken ct,
-        Guid? goalId = null, IReadOnlyCollection<Guid>? attachmentIds = null)
+        Guid? goalId = null, string? model = null, int? contextLimit = null, string? effort = null,
+        IReadOnlyCollection<Guid>? attachmentIds = null)
     {
+        var chosenModel = AgentModels.ParseModel(model);
+        var chosenLimit = AgentModels.ParseContextLimit(contextLimit);
+        var chosenEffort = AgentModels.ParseEffort(effort);
         if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct))
             throw WorkspaceException.NotFound("project");
         // The user's own worker, or one lent to the project.
@@ -705,11 +739,101 @@ public sealed partial class WorkspaceService(
             CreatedAt = now,
             UpdatedAt = now,
             GoalId = goalId,
+            // Left out: the default, as it is when the session runs.
+            Model = chosenModel,
+            ContextLimit = chosenLimit,
+            Effort = chosenEffort,
         };
         var first = NewMessage(acting, text, now);
         session.Messages.Add(first);
         Attach(attachments, session.Id, first);
         db.AgentSessions.Add(session);
+        await db.SaveChangesAsync(ct);
+        return await GetSession(acting, session.Id, ct);
+    }
+
+    /// <summary>
+    /// Sets the model, effort and context limit a session's agent runs with,
+    /// from its next turn on. What is left out stays as it is.
+    /// </summary>
+    public async Task<SessionDto> SetSessionModel(Acting acting, Guid sessionId, string? model, int? contextLimit, CancellationToken ct,
+        string? effort = null)
+    {
+        var chosenModel = AgentModels.ParseModel(model);
+        var chosenLimit = AgentModels.ParseContextLimit(contextLimit);
+        var chosenEffort = AgentModels.ParseEffort(effort);
+        var session = await FindSession(acting, sessionId, ct);
+        if (chosenModel is not null) session.Model = chosenModel;
+        if (chosenLimit is not null) session.ContextLimit = chosenLimit;
+        if (chosenEffort is not null) session.Effort = chosenEffort;
+        session.UpdatedAt = Now;
+        await db.SaveChangesAsync(ct);
+        return await GetSession(acting, session.Id, ct);
+    }
+
+    /// <summary>
+    /// Deletes a session with its conversation. Whoever started it may, and the
+    /// project's owner; not while its agent runs. Its folder stays on the worker.
+    /// </summary>
+    public async Task DeleteSession(Acting acting, Guid sessionId, CancellationToken ct)
+    {
+        var session = await FindSession(acting, sessionId, ct);
+        if (session.StartedByUserId != acting.UserId
+            && !await db.Projects.AnyAsync(p => p.Id == session.ProjectId && p.OwnerUserId == acting.UserId, ct))
+            throw WorkspaceException.OwnerOnly();
+        if (session.Status == AgentSessionStatus.Running) throw WorkspaceException.Conflict("session_running");
+        db.AgentSessions.Remove(session);
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Stops a session's agent. A running one: its worker ends the agent at its
+    /// next poll and the session goes idle (<see cref="SessionDto.Stopping"/> until then).
+    /// A queued or waiting one goes idle at once. Either way, what was asked of it
+    /// until now will not run. Anyone in the project may.
+    /// </summary>
+    public async Task<SessionDto> StopSession(Acting acting, Guid sessionId, CancellationToken ct)
+    {
+        var session = await FindSession(acting, sessionId, ct);
+        switch (session.Status)
+        {
+            case AgentSessionStatus.Running:
+                stops.Ask(session.Id);
+                break;
+            case AgentSessionStatus.Queued or AgentSessionStatus.Waiting:
+                var last = await db.SessionMessages.Where(m => m.SessionId == sessionId).MaxAsync(m => (long?)m.Id, ct) ?? 0;
+                session.HandledThroughMessageId = Math.Max(session.HandledThroughMessageId, last);
+                session.Status = AgentSessionStatus.Idle;
+                session.WaitKind = null;
+                session.WaitText = null;
+                session.UpdatedAt = Now;
+                await db.SaveChangesAsync(ct);
+                break;
+            default:
+                throw WorkspaceException.Conflict("not_running");
+        }
+        return await GetSession(acting, session.Id, ct);
+    }
+
+    /// <summary>
+    /// Puts a session away, out of the active list, with its conversation and
+    /// branch kept; <see cref="RestoreSession"/> brings it back, and so does a new message.
+    /// Only a session whose agent is done: idle or failed.
+    /// </summary>
+    public async Task<SessionDto> ArchiveSession(Acting acting, Guid sessionId, CancellationToken ct)
+    {
+        var session = await FindSession(acting, sessionId, ct);
+        if (session.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed))
+            throw WorkspaceException.Conflict("session_active");
+        session.ArchivedAt ??= Now;
+        await db.SaveChangesAsync(ct);
+        return await GetSession(acting, session.Id, ct);
+    }
+
+    public async Task<SessionDto> RestoreSession(Acting acting, Guid sessionId, CancellationToken ct)
+    {
+        var session = await FindSession(acting, sessionId, ct);
+        session.ArchivedAt = null;
         await db.SaveChangesAsync(ct);
         return await GetSession(acting, session.Id, ct);
     }
@@ -729,6 +853,8 @@ public sealed partial class WorkspaceService(
         db.SessionMessages.Add(message);
         if (session.Status is AgentSessionStatus.Idle or AgentSessionStatus.Failed)
             session.Status = AgentSessionStatus.Queued;
+        // Work on it again: back in the active list.
+        session.ArchivedAt = null;
         session.UpdatedAt = message.CreatedAt;
         await db.SaveChangesAsync(ct);
         return ToDto(message, await UserNames([acting.UserId], ct), attachments.Count > 0 ? attachments.Select(Attachments.ToDto).ToList() : null);
@@ -824,7 +950,7 @@ public sealed partial class WorkspaceService(
             : new ActorDto(ActorKind.Ai, Client: client, OnBehalfOf: name);
     }
 
-    private static SessionDto ToDto(AgentSession s, Dictionary<Guid, string> names) => new(
+    private SessionDto ToDto(AgentSession s, Dictionary<Guid, string> names) => new(
         s.Id,
         s.ProjectId,
         s.CheckoutId,
@@ -836,8 +962,14 @@ public sealed partial class WorkspaceService(
         s.CreatedAt,
         s.UpdatedAt,
         s.ContextTokens,
-        s.ContextWindow,
-        s.GoalId);
+        s.ContextWindow is { } window ? Math.Min(window, AgentModels.ContextLimitOf(s.ContextLimit)) : null,
+        s.GoalId,
+        AgentModels.ModelOf(s.Model),
+        AgentModels.ContextLimitOf(s.ContextLimit),
+        AgentModels.EffortOf(s.Effort),
+        new SessionUsageDto(s.UsageCalls, s.UsageInputTokens, s.UsageOutputTokens, s.UsageCacheReadTokens, s.UsageCacheWriteTokens, s.PeakContextTokens),
+        s.ArchivedAt,
+        s.Status == AgentSessionStatus.Running && stops.Asked(s.Id));
 
     private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names, IReadOnlyList<AttachmentDto>? attachments = null) => new(
         m.Id,

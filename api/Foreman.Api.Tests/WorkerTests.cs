@@ -149,6 +149,8 @@ public sealed class WorkerTests : IDisposable
         Assert.Null(job.Checkout);
         Assert.Equal("Add a health check.", Assert.Single(job.Messages).Text);
         Assert.Equal("ann@example.com", job.Messages[0].From);
+        // Nothing chosen: the default model and context limit.
+        Assert.Equal(("claude-opus-5-5", 200_000, "medium"), (job.Model, job.ContextLimit, job.Effort));
 
         await Read<CheckoutDto>(await Daemon($"/api/worker/sessions/{session.Id}/checkout", token, new { path = "/work/foreman/s1", branch = "foreman/s1" }));
         await Read<AgentMessageResultDto>(await Daemon($"/api/worker/sessions/{session.Id}/messages", token, new { text = "Done.", steps = new[] { "Edit api/Program.cs" } }));
@@ -172,8 +174,14 @@ public sealed class WorkerTests : IDisposable
         Assert.Equal(HttpStatusCode.NoContent, (await Daemon($"/api/worker/sessions/{session.Id}/title", token, new { title = "Health check with tests" })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Daemon($"/api/worker/sessions/{session.Id}/title", token, new { title = " " })).StatusCode);
 
-        await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new { handledThrough = next.Messages[^1].Id, failed = false, contextTokens = 52000, contextWindow = 200000 });
+        await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new
+        {
+            handledThrough = next.Messages[^1].Id, failed = false, contextTokens = 52000, contextWindow = 200000,
+            usage = new { calls = 12, inputTokens = 30, outputTokens = 4000, cacheReadTokens = 500_000, cacheWriteTokens = 60_000, peakContextTokens = 58_000 },
+        });
         var workspace = await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann));
+        // What the turn used, on top of what it had: the earlier turn reported none.
+        Assert.Equal(new SessionUsageDto(12, 30, 4000, 500_000, 60_000, 58_000), workspace.Sessions.Single().Usage);
         Assert.Equal(AgentSessionStatus.Idle, workspace.Sessions.Single().Status);
         Assert.Equal(("Health check with tests", 52000, 200000),
             (workspace.Sessions.Single().Title, workspace.Sessions.Single().ContextTokens, workspace.Sessions.Single().ContextWindow));
@@ -185,6 +193,31 @@ public sealed class WorkerTests : IDisposable
         var agent = messages.First(m => m.Author.Kind == ActorKind.Agent);
         Assert.Equal(["Edit api/Program.cs"], agent.Steps);
         Assert.Equal(WorkerService.AgentName, agent.Author.Name);
+    }
+
+    [Fact]
+    public async Task A_stopped_session_has_its_worker_end_the_agent_and_goes_idle_with_nothing_left_to_run()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var (_, session) = await StartSession(ann);
+        var job = Assert.Single((await Poll(token)).Jobs);
+        Assert.Empty((await Poll(token, session.Id)).Stops ?? []);
+        await Read<MessageDto>(await Ui(HttpMethod.Post, $"/api/sessions/{session.Id}/messages", ann, new { text = "And a test." }));
+
+        var stopping = await Read<SessionDto>(await Ui(HttpMethod.Post, $"/api/sessions/{session.Id}/stop", ann));
+        Assert.Equal((AgentSessionStatus.Running, true), (stopping.Status, stopping.Stopping));
+        // The worker hears of it with its poll, while it still runs the session.
+        Assert.Equal([session.Id], (await Poll(token, session.Id)).Stops!);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Daemon($"/api/worker/sessions/{session.Id}/finish", token,
+            new { handledThrough = job.Messages[^1].Id, failed = true, error = "killed", stopped = true })).StatusCode);
+        var stopped = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Sessions.Single(s => s.Id == session.Id);
+        Assert.Equal((AgentSessionStatus.Idle, false), (stopped.Status, stopped.Stopping));
+        // The message sent during the turn will not run, and the stop is said in the conversation.
+        Assert.Empty((await Poll(token)).Jobs);
+        var messages = await Read<List<MessageDto>>(await Ui(HttpMethod.Get, $"/api/sessions/{session.Id}/messages", ann));
+        Assert.Equal(WorkerService.StoppedText, messages[^1].Text);
     }
 
     [Fact]

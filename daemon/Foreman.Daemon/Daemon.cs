@@ -22,6 +22,9 @@ public sealed class Daemon(
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<Guid, Task> _running = new();
 
+    // Per running session: cancelled when someone stops it in Foreman.
+    private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _stops = new();
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         Directory.CreateDirectory(options.WorkDirectory);
@@ -57,10 +60,20 @@ public sealed class Daemon(
             try
             {
                 foreach (var (id, task) in _running)
-                    if (task.IsCompleted) _running.TryRemove(id, out _);
+                    if (task.IsCompleted)
+                    {
+                        _running.TryRemove(id, out _);
+                        if (_stops.TryRemove(id, out var done)) done.Dispose();
+                    }
 
                 var poll = await client.Poll(options.Capacity, _running.Keys.ToList(), processes.Report(), usage.Latest, ct);
                 usage.Tick(ct);
+                foreach (var id in poll.Stops ?? [])
+                    if (_stops.TryGetValue(id, out var stop) && !stop.IsCancellationRequested)
+                    {
+                        logger.LogInformation("Session {Session}: stopped in Foreman", id);
+                        await stop.CancelAsync();
+                    }
                 foreach (var command in poll.Commands ?? [])
                 {
                     logger.LogInformation("Process {Process}: {Action}, as asked in Foreman", command.ProcessId, command.Action);
@@ -75,7 +88,9 @@ public sealed class Daemon(
                 foreach (var job in poll.Jobs)
                 {
                     logger.LogInformation("Session {Session} of {Project}: {Count} new message(s)", job.SessionId, job.ProjectName, job.Messages.Count);
-                    _running[job.SessionId] = Task.Run(() => runner.Run(job, ct), CancellationToken.None);
+                    var stopped = new CancellationTokenSource();
+                    _stops[job.SessionId] = stopped;
+                    _running[job.SessionId] = Task.Run(() => runner.Run(job, ct, stopped.Token), CancellationToken.None);
                 }
                 backoff = options.PollInterval;
 

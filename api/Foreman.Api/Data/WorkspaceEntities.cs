@@ -203,6 +203,9 @@ public sealed class AgentSession
     /// <summary>The last change: a message, a status. The list sorts on it.</summary>
     public DateTime UpdatedAt { get; set; }
 
+    /// <summary>When it was put away, out of the active list; null while it is active. Its conversation and branch stay.</summary>
+    public DateTime? ArchivedAt { get; set; }
+
     /// <summary>The worker working on it now (Running), or that last did.</summary>
     public Guid? WorkerId { get; set; }
 
@@ -214,6 +217,27 @@ public sealed class AgentSession
 
     /// <summary>How many tokens the agent's model holds in its context.</summary>
     public int? ContextWindow { get; set; }
+
+    /// <summary>The model the agent runs on (Claude Code's --model); null for the default.</summary>
+    public string? Model { get; set; }
+
+    /// <summary>How many tokens the agent's conversation may grow to before it is compacted; null for the default.</summary>
+    public int? ContextLimit { get; set; }
+
+    /// <summary>The agent's effort level (Claude Code's --effort); null for the default.</summary>
+    public string? Effort { get; set; }
+
+    /// <summary>Model calls the agent made, its subagents' included, over all its turns.</summary>
+    public int UsageCalls { get; set; }
+
+    /// <summary>Tokens over all turns, as Claude Code reports them: new input, output, read from and written to the prompt cache.</summary>
+    public long UsageInputTokens { get; set; }
+    public long UsageOutputTokens { get; set; }
+    public long UsageCacheReadTokens { get; set; }
+    public long UsageCacheWriteTokens { get; set; }
+
+    /// <summary>The most the agent's context has held at one call.</summary>
+    public int? PeakContextTokens { get; set; }
 
     /// <summary>The last message the agent has had; later ones from people are still to do.</summary>
     public long HandledThroughMessageId { get; set; }

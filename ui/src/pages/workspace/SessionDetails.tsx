@@ -1,17 +1,22 @@
 import { useState, type ReactNode } from "react"
 import {
   AppWindow,
+  Archive,
+  ArchiveRestore,
   CircleCheck,
   ExternalLink,
   FolderGit2,
   GitBranch,
   Plus,
+  Square,
+  Trash2,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
+import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -22,14 +27,26 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-import { setSessionGoal, WORKSPACE_KEY } from "./api"
+import { ApiError } from "@/lib/api"
+
+import {
+  archiveSession,
+  deleteSession,
+  useMessages,
+  restoreSession,
+  setSessionGoal,
+  stopSession,
+  WORKSPACE_KEY,
+} from "./api"
 import { appUrl, mentionedPorts } from "./apps"
 import { ProcessDot } from "./ProcessBits"
 
 import type { Message, Process, Session } from "./model"
 import {
   ContextMeter,
+  modelName,
   StartedBy,
+  tokens,
   useClockTime,
   useTimeAgo,
 } from "./SessionBits"
@@ -117,6 +134,123 @@ function SessionGoal({ session }: { session: Session }) {
   )
 }
 
+/** A quiet button among the session's actions. */
+function Action({
+  icon,
+  label,
+  title,
+  disabled,
+  danger,
+  onClick,
+}: {
+  icon: ReactNode
+  label: string
+  title?: string
+  disabled?: boolean
+  danger?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      className={`flex items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-muted-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 ${danger ? "hover:text-destructive" : "hover:text-foreground"}`}
+    >
+      {icon}
+      {label}
+    </button>
+  )
+}
+
+/**
+ * What can be done with the session as a whole: stop its agent, archive or
+ * restore it, delete it (after asking; its tabs close once the list no longer has it).
+ */
+function SessionActions({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const [asking, setAsking] = useState(false)
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: WORKSPACE_KEY, exact: true })
+  const busy =
+    session.status === "running" ||
+    session.status === "queued" ||
+    session.status === "waiting"
+  const act = (call: (id: string) => Promise<unknown>) => () =>
+    call(session.id).then(refresh, () => toast.error(t("common.error")))
+  const fail = (e: unknown) => {
+    const code = e instanceof ApiError ? e.code : null
+    toast.error(
+      code === "session_running"
+        ? t("details.deleteRunning")
+        : code === "owner_only"
+          ? t("details.deleteOwnerOnly")
+          : t("common.error")
+    )
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {busy && (
+        <Action
+          icon={<Square />}
+          label={t(session.stopping ? "details.stopping" : "details.stop")}
+          title={t("details.stopHint")}
+          disabled={session.stopping}
+          onClick={act(stopSession)}
+        />
+      )}
+      {session.archivedAt ? (
+        <Action
+          icon={<ArchiveRestore />}
+          label={t("details.restore")}
+          onClick={act(restoreSession)}
+        />
+      ) : (
+        !busy && (
+          <Action
+            icon={<Archive />}
+            label={t("details.archive")}
+            title={t("details.archiveHint")}
+            onClick={act(archiveSession)}
+          />
+        )
+      )}
+      <Action
+        icon={<Trash2 />}
+        label={t("details.delete")}
+        title={
+          session.status === "running" ? t("details.deleteRunning") : undefined
+        }
+        disabled={session.status === "running"}
+        danger
+        onClick={() => setAsking(true)}
+      />
+      {asking && (
+        <ConfirmDialog
+          open
+          title={t("details.delete")}
+          description={t("details.deleteConfirm", { title: session.title })}
+          confirmLabel={t("details.delete")}
+          onCancel={() => setAsking(false)}
+          onConfirm={async () => {
+            await deleteSession(session.id).then(
+              () =>
+                queryClient.invalidateQueries({
+                  queryKey: WORKSPACE_KEY,
+                  exact: true,
+                }),
+              fail
+            )
+            setAsking(false)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
 export function SessionInfo({
   session,
   messages,
@@ -172,6 +306,15 @@ export function SessionInfo({
             </span>
           )}
         </Row>
+        {session.model ? (
+          <Row label={t("details.model")}>
+            {t("details.modelValue", {
+              model: modelName(session.model),
+              effort: session.effort,
+              limit: tokens(session.contextLimit),
+            })}
+          </Row>
+        ) : null}
         {session.contextTokens ? (
           <Row label={t("details.context")}>
             <ContextMeter session={session} className="px-0" />
@@ -190,7 +333,34 @@ export function SessionInfo({
         <Row label={t("details.goal")}>
           <SessionGoal session={session} />
         </Row>
+        {session.archivedAt && (
+          <Row label={t("details.archived")}>{clock(session.archivedAt)}</Row>
+        )}
+        <SessionActions session={session} />
       </Block>
+
+      {session.usage?.calls ? (
+        <Block title={t("details.usage")}>
+          <div title={t("details.usageHint")} className="flex flex-col gap-2">
+            <Row label={t("details.usageCalls")}>
+              {session.usage.calls.toLocaleString()}
+            </Row>
+            <Row label={t("details.usageInOut")}>
+              {tokens(session.usage.inputTokens)} /{" "}
+              {tokens(session.usage.outputTokens)}
+            </Row>
+            <Row label={t("details.usageCache")}>
+              {tokens(session.usage.cacheReadTokens)} /{" "}
+              {tokens(session.usage.cacheWriteTokens)}
+            </Row>
+            {session.usage.peakContextTokens ? (
+              <Row label={t("details.usagePeak")}>
+                {tokens(session.usage.peakContextTokens)}
+              </Row>
+            ) : null}
+          </div>
+        </Block>
+      ) : null}
 
       <Block title={t("details.activity")}>
         {activity.length ? (
@@ -217,30 +387,51 @@ export function SessionInfo({
   )
 }
 
-export function SessionApps({
-  session,
-  messages,
+/** Every project, in the apps' and terminals' choice of project. */
+export const ALL_PROJECTS = "all"
+
+/**
+ * The apps of a project (or of all), on whichever worker they run. With the
+ * session in front of that project, also the ports its agent mentioned and
+ * a box for any other port of its worker.
+ */
+export function ProjectApps({
+  projectId,
+  front,
 }: {
-  session: Session
-  messages: Message[]
+  projectId: string
+  front?: Session
 }) {
-  const { t } = useTranslation()
-  const { worker } = useSessionWorker(session)
+  const ofFront =
+    front && (projectId === ALL_PROJECTS || front.projectId === projectId)
+      ? front
+      : undefined
   return (
     <div className="h-full overflow-y-auto">
-      {worker ? (
-        <Apps
-          workerId={worker.id}
-          mine={worker.mine}
-          projectId={session.projectId}
-          messages={messages}
-        />
+      {ofFront ? (
+        <AppsWithSession projectId={projectId} session={ofFront} />
       ) : (
-        <p className="p-4 text-sm text-muted-foreground">
-          {t("details.noWorker")}
-        </p>
+        <Apps projectId={projectId} worker={null} messages={[]} />
       )}
     </div>
+  )
+}
+
+function AppsWithSession({
+  projectId,
+  session,
+}: {
+  projectId: string
+  session: Session
+}) {
+  const messages = useMessages(session.id).data ?? []
+  const { worker } = useSessionWorker(session)
+  return (
+    <Apps
+      projectId={projectId}
+      worker={worker ? { id: worker.id, mine: worker.mine } : null}
+      messages={messages}
+    />
   )
 }
 
@@ -278,26 +469,32 @@ function AppLink({
  * output), the localhost addresses the agent mentioned, and any other port.
  */
 function Apps({
-  workerId,
-  mine,
   projectId,
+  worker,
   messages,
 }: {
-  workerId: string
-  /** On someone else's worker only the project's processes open, not any port. */
-  mine: boolean
   projectId: string
+  /** The worker of the session in front, for the ports it mentioned and any other port; on someone else's only the project's processes open. */
+  worker: { id: string; mine: boolean } | null
   messages: Message[]
 }) {
   const { t } = useTranslation()
-  const { processes, sessions } = useWorkspace()
+  const { processes, sessions, projects } = useWorkspace()
   const [port, setPort] = useState("")
   const [asking, setAsking] = useState(false)
-  const own = processes.filter((p) => p.projectId === projectId)
-  // One in a session's folder runs that session's branch: say whose.
+  const all = projectId === ALL_PROJECTS
+  const own = all
+    ? processes
+    : processes.filter((p) => p.projectId === projectId)
+  const mine = worker?.mine ?? false
+  const workerId = worker?.id ?? ""
+  // One in a session's folder runs that session's branch: say whose; with all projects, also which.
   const label = (p: Process) => {
     const session = p.sessionId && sessions.find((s) => s.id === p.sessionId)
-    return session ? `${p.name} · ${session.title}` : p.name
+    const project = all && projects.find((x) => x.id === p.projectId)
+    return [project && project.name, p.name, session && session.title]
+      .filter(Boolean)
+      .join(" · ")
   }
   const served = new Set(
     own.filter((p) => p.status === "running").flatMap((p) => p.ports)

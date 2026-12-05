@@ -113,10 +113,35 @@ export interface Session {
   updatedAt: string
   /** How much of its context the agent's conversation fills; null until a worker reports it. */
   contextTokens: number | null
-  /** How many tokens the agent's model holds. */
+  /** How many tokens the agent's context holds: the model's window, or the session's context limit when smaller. */
   contextWindow: number | null
+  /** The model the agent runs on, e.g. "claude-opus-5-5". */
+  model: string
+  /** How many tokens the agent's conversation may grow to before it is compacted. */
+  contextLimit: number
+  /** How thoroughly the agent works: low, medium, high, xhigh or max. */
+  effort: string
+  /** What the agent has used so far, over all its turns. */
+  usage: SessionUsage | null
+  /** When it was put out of the active list; null while it is active. */
+  archivedAt: string | null
+  /** Someone stopped it: its worker ends the agent at its next poll. */
+  stopping: boolean
   /** The goal of the project it works towards; null for none. */
   goalId: string | null
+}
+
+/** A session's use of the model, as Claude Code reports it. */
+export interface SessionUsage {
+  /** Model calls, its subagents' included. */
+  calls: number
+  /** Input neither read from nor written to the prompt cache. */
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  /** The most the context has held at one call. */
+  peakContextTokens: number | null
 }
 
 /** Set by people (or their AI), never derived from the sessions. */

@@ -33,8 +33,14 @@ namespace Foreman.Api.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<DateTime?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("CheckoutId")
                         .HasColumnType("uuid");
+
+                    b.Property<int?>("ContextLimit")
+                        .HasColumnType("integer");
 
                     b.Property<int?>("ContextTokens")
                         .HasColumnType("integer");
@@ -45,11 +51,22 @@ namespace Foreman.Api.Data.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Effort")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<Guid?>("GoalId")
                         .HasColumnType("uuid");
 
                     b.Property<long>("HandledThroughMessageId")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("Model")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int?>("PeakContextTokens")
+                        .HasColumnType("integer");
 
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid");
@@ -73,6 +90,21 @@ namespace Foreman.Api.Data.Migrations
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("UsageCacheReadTokens")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("UsageCacheWriteTokens")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("UsageCalls")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("UsageInputTokens")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("UsageOutputTokens")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("WaitKind")
                         .HasMaxLength(16)
