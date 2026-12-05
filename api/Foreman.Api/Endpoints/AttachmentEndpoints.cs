@@ -132,13 +132,23 @@ public static class AttachmentEndpoints
 
     /// <summary>
     /// The file in a request: the first file of a multipart form, or the raw
-    /// body with its name in the query and its type in Content-Type.
+    /// body with its name in the query and its type in Content-Type. Only
+    /// multipart is a form: a raw body labelled urlencoded (curl's
+    /// --data-binary without a type) is the file, not fields to parse.
     /// </summary>
     private static async Task<(string? Name, string? Type, byte[] Data)> ReadFile(HttpRequest request, string? name, CancellationToken ct)
     {
-        if (request.HasFormContentType)
+        if (request.HasFormContentType && request.ContentType!.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase))
         {
-            var form = await request.ReadFormAsync(new Microsoft.AspNetCore.Http.Features.FormOptions { MultipartBodyLengthLimit = BodyLimit }, ct);
+            IFormCollection form;
+            try
+            {
+                form = await request.ReadFormAsync(new Microsoft.AspNetCore.Http.Features.FormOptions { MultipartBodyLengthLimit = BodyLimit }, ct);
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException && !ct.IsCancellationRequested)
+            {
+                throw WorkspaceException.Invalid("attachment_invalid");
+            }
             var file = form.Files.FirstOrDefault() ?? throw WorkspaceException.Invalid("attachment_empty");
             if (file.Length > Attachments.MaxSize) throw Attachments.TooLarge();
             await using var stream = file.OpenReadStream();

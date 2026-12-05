@@ -134,6 +134,23 @@ public sealed class AttachmentTests : IDisposable
     }
 
     [Fact]
+    public async Task A_raw_body_labelled_as_a_form_is_the_file_and_a_broken_form_is_refused()
+    {
+        var ann = await Join("ann@example.com");
+        var project = await Project(ann);
+
+        // curl --data-binary @shot.png without a type: urlencoded, still the file.
+        var shot = await Read<AttachmentDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/attachments?name=shot.png", ann,
+            content: Body(Png, "application/x-www-form-urlencoded")));
+        Assert.True(shot.Image);
+
+        var broken = new ByteArrayContent("--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nno end"u8.ToArray());
+        broken.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse("multipart/form-data; boundary=x");
+        Assert.Equal("attachment_invalid", await Problem(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/attachments", ann,
+            content: broken), HttpStatusCode.BadRequest));
+    }
+
+    [Fact]
     public async Task Bytes_that_only_claim_to_be_an_image_are_a_download()
     {
         var ann = await Join("ann@example.com");
