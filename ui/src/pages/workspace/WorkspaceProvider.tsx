@@ -89,7 +89,12 @@ interface WorkspaceValue {
   /** Resolves when the session is started and open; rejects (after a toast) when the API refuses. */
   createSession: (input: NewSession) => Promise<void>
 
-  send: (sessionId: string, text: string) => Promise<void>
+  /** With attachments (ids of uploads to the session's project), the text may be empty. */
+  send: (
+    sessionId: string,
+    text: string,
+    attachmentIds?: string[]
+  ) => Promise<void>
   /** Answers what the session waits for: an approval (true/false) or a question (the answer). */
   answer: (sessionId: string, reply: boolean | string) => Promise<void>
 }
@@ -268,8 +273,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   )
 
   const send = useCallback(
-    async (sessionId: string, text: string) => {
-      await sendMessage(sessionId, text).catch(reportError)
+    async (sessionId: string, text: string, attachmentIds?: string[]) => {
+      await sendMessage(sessionId, text, attachmentIds).catch(reportError)
       refresh(sessionId)
     },
     [refresh, reportError]
@@ -348,6 +353,10 @@ const ERROR_TEXT: Partial<Record<string, TranslationKey>> = {
   not_waiting: "workspace.error.notWaiting",
   message_too_long: "workspace.error.tooLong",
   goal_not_found: "workspace.error.goalGone",
+  attachment_not_found: "attachments.error.gone",
+  attachment_too_large: "attachments.error.tooLarge",
+  too_many_attachments: "attachments.error.tooMany",
+  attachment_quota_exceeded: "attachments.error.quota",
 }
 
 export function useWorkspace(): WorkspaceValue {

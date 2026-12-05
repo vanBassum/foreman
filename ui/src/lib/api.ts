@@ -31,6 +31,11 @@ export function onUnauthorized(listener: UnauthorizedListener): () => void {
   return () => unauthorizedListeners.delete(listener)
 }
 
+/** Tells the listeners the session is gone: for calls made without apiFetch too (an upload). */
+export function reportUnauthorized() {
+  unauthorizedListeners.forEach((listener) => listener())
+}
+
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
 
 export async function apiFetch<T>(
@@ -66,8 +71,7 @@ export async function apiFetch<T>(
       init.signal ?? (init.file ? undefined : AbortSignal.timeout(15_000)),
   })
 
-  if (response.status === 401)
-    unauthorizedListeners.forEach((listener) => listener())
+  if (response.status === 401) reportUnauthorized()
 
   if (!response.ok) {
     let code: string | null = null

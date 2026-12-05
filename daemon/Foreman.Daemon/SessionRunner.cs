@@ -6,7 +6,8 @@ namespace Foreman.Daemon;
 /// One turn of a session: make sure its folder is there, hand the new messages
 /// to Claude Code, pass on what it says and does, and report the turn over.
 /// </summary>
-public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, AgentToolServer tools, UsageMonitor usage, ILogger<SessionRunner> logger)
+public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, SessionAttachments attachments,
+    AgentToolServer tools, UsageMonitor usage, ILogger<SessionRunner> logger)
 {
     private const int ErrorTailLength = 2000;
 
@@ -32,7 +33,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 return;
             }
 
-            var (failed, error, transcript) = await RunClaude(job, folder, branch, ct, stop);
+            var files = await attachments.Save(job, folder, ct);
+            var (failed, error, transcript) = await RunClaude(job, folder, branch, files, ct, stop);
             var stopped = stop.IsCancellationRequested;
             await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed && !stopped, stopped ? null : error, ct,
                 transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage, stopped);
@@ -53,7 +55,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         }
     }
 
-    private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch, CancellationToken ct,
+    private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch,
+        IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>> files, CancellationToken ct,
         CancellationToken stop)
     {
         var arguments = new List<string>
@@ -84,7 +87,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         using var stopped = stop.Register(() => Processes.Kill(process));
 
         // The prompt goes in on stdin: no limit on its length, no quoting.
-        await process.StandardInput.WriteAsync(Prompt(job));
+        await process.StandardInput.WriteAsync(Prompt(job, files));
         process.StandardInput.Close();
 
         var errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -125,13 +128,20 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
     private Task Post(Guid sessionId, AgentMessage message, int? contextTokens, CancellationToken ct) =>
         client.AddMessage(sessionId, message.Text, message.Steps, ct, contextTokens);
 
-    /// <summary>The new messages. One from the owner goes as it is; otherwise each says who wrote it.</summary>
-    internal static string Prompt(Job job)
+    /// <summary>
+    /// The new messages. One from the owner goes as it is; otherwise each says
+    /// who wrote it. Under each, the files that came with it and where they are.
+    /// </summary>
+    internal static string Prompt(Job job, IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>>? files = null)
     {
-        if (job.Messages.Count == 1) return job.Messages[0].Text;
+        string Text(JobMessage message) =>
+            files?.GetValueOrDefault(message.Id) is { Count: > 0 } saved
+                ? $"{message.Text}\n\n{SessionAttachments.Describe(saved)}".TrimStart()
+                : message.Text;
+        if (job.Messages.Count == 1) return Text(job.Messages[0]);
         var prompt = new StringBuilder();
         foreach (var message in job.Messages)
-            prompt.Append(message.From).Append(":\n").Append(message.Text).Append("\n\n");
+            prompt.Append(message.From).Append(":\n").Append(Text(message)).Append("\n\n");
         return prompt.ToString().TrimEnd();
     }
 

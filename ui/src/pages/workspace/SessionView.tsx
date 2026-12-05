@@ -24,6 +24,14 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
+import {
+  AttachButton,
+  DropZone,
+  MessageAttachments,
+  PendingFiles,
+  useAddFiles,
+} from "./AttachmentBits"
+import { pastedFiles, usePendingAttachments } from "./attachments"
 import { useMessages } from "./api"
 import { appUrl, localApp } from "./apps"
 import type { Message, Session } from "./model"
@@ -126,9 +134,14 @@ function MessageItem({
       </div>
       <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1.5">
         {header}
-        <p className="rounded-lg bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
-          {message.text}
-        </p>
+        {message.text && (
+          <p className="rounded-lg bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">
+            {message.text}
+          </p>
+        )}
+        {message.attachments && message.attachments.length > 0 && (
+          <MessageAttachments attachments={message.attachments} />
+        )}
       </div>
     </div>
   )
@@ -229,58 +242,79 @@ function Composer({
   const { send } = useWorkspace()
   const [text, setText] = useState("")
   const [busy, setBusy] = useState(false)
+  const pending = usePendingAttachments(session.projectId)
+  const addFiles = useAddFiles(pending)
+  // Text, files or both; files only once all of them are uploaded.
+  const ready =
+    (text.trim() !== "" || pending.ids.length > 0) && !pending.blocked && !busy
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault()
-    if (!text.trim() || busy) return
+    if (!ready) return
     setBusy(true)
     try {
-      await send(session.id, text.trim())
+      await send(session.id, text.trim(), pending.ids)
       setText("")
+      pending.clear(true)
     } catch {
-      // Reported already; the text stays to send again.
+      // Reported already; the text and files stay to send again.
     } finally {
       setBusy(false)
     }
   }
   // Enter sends; Shift+Enter is a new line.
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing)
-      void submit(e)
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      void submit()
+    }
   }
 
   return (
-    <form
-      onSubmit={submit}
-      className="rounded-lg border bg-card shadow-xs focus-within:border-ring"
-    >
-      <Textarea
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-        rows={2}
-        placeholder={t("workspace.messagePlaceholder")}
-        className="min-h-0 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
-      />
-      <div className="flex items-center justify-between px-2 pb-1.5">
-        <span className="text-xs text-muted-foreground">
-          {workerName
-            ? t("workspace.agentOn", {
-                agent: "Claude Code",
-                worker: workerName,
-              })
-            : t("workspace.noWorkerYet")}
-        </span>
-        <Button
-          type="submit"
-          size="icon-sm"
-          disabled={!text.trim() || busy}
-          aria-label={t("workspace.send")}
-        >
-          <SendHorizontal />
-        </Button>
-      </div>
-    </form>
+    <DropZone pending={pending}>
+      <form
+        onSubmit={submit}
+        className="rounded-lg border bg-card shadow-xs focus-within:border-ring"
+      >
+        <PendingFiles pending={pending} />
+        <Textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          onPaste={(e) => {
+            const files = pastedFiles(e.clipboardData)
+            if (files.length === 0) return
+            e.preventDefault()
+            addFiles(files)
+          }}
+          rows={2}
+          placeholder={t("workspace.messagePlaceholder")}
+          className="min-h-0 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+        />
+        <div className="flex items-center justify-between gap-2 px-2 pb-1.5">
+          <AttachButton pending={pending} disabled={busy} />
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+            {workerName
+              ? t("workspace.agentOn", {
+                  agent: "Claude Code",
+                  worker: workerName,
+                })
+              : t("workspace.noWorkerYet")}
+          </span>
+          <Button
+            type="submit"
+            size="icon-sm"
+            disabled={!ready}
+            aria-label={t("workspace.send")}
+            title={
+              pending.blocked ? t("attachments.waitForUploads") : undefined
+            }
+          >
+            <SendHorizontal />
+          </Button>
+        </div>
+      </form>
+    </DropZone>
   )
 }
 

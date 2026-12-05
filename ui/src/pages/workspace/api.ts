@@ -167,15 +167,22 @@ export interface NewSession {
   message: string
   /** The goal it works towards; null for none. */
   goalId: string | null
+  /** Uploads to the project (see attachments.ts) that go with the message. */
+  attachmentIds?: string[]
 }
 
 export const startSession = (input: NewSession) =>
   apiFetch<Session>("/api/sessions", { method: "POST", body: input })
 
-export const sendMessage = (sessionId: string, text: string) =>
+/** With attachments, the text may be empty. */
+export const sendMessage = (
+  sessionId: string,
+  text: string,
+  attachmentIds: string[] = []
+) =>
   apiFetch<Message>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
     method: "POST",
-    body: { text },
+    body: { text, attachmentIds },
   })
 
 export const answerSession = (sessionId: string, reply: boolean | string) =>

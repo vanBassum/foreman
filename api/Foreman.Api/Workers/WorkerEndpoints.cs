@@ -14,7 +14,8 @@ public sealed record PairingTokenInput(string? DeviceCode);
 public sealed record PairingAllowInput(string? Name);
 
 /// <param name="Usage">The Claude subscription's usage limits as the daemon knows them; for the worker's owner alone.</param>
-public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null, UsageReportInput? Usage = null);
+/// <param name="Features">What the daemon can do, e.g. "attachments"; an older daemon sends none.</param>
+public sealed record PollInput(int Capacity, Guid[]? Running, ProcessReportInput[]? Processes = null, UsageReportInput? Usage = null, string[]? Features = null);
 
 public sealed record ProcessActionInput(string? Action);
 
@@ -204,7 +205,7 @@ public static class WorkerEndpoints
             {
                 var workerId = WorkerTokenHandler.GetWorkerId(http.User);
                 usage.Reported(workerId, input.Usage);
-                var result = await workers.Poll(workerId, input.Capacity, input.Running ?? [], ct);
+                var result = await workers.Poll(workerId, input.Capacity, input.Running ?? [], ct, input.Features);
                 var reported = input.Processes ?? [];
                 var projectOf = await workers.ProjectsOf(reported.Where(p => p.ProjectId is null && p.SessionId is not null).Select(p => p.SessionId!.Value), ct);
                 return Results.Ok(result with
@@ -234,6 +235,11 @@ public static class WorkerEndpoints
                 return Results.NoContent();
             })
             .WithName("Worker_Finish");
+
+        // A file that goes with a message of a session the worker runs now.
+        daemon.MapGet("/attachments/{id:guid}", async (Guid id, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Bytes((await workers.ReadAttachment(WorkerTokenHandler.GetWorkerId(http.User), id, ct)).Data, "application/octet-stream"))
+            .WithName("Worker_GetAttachment");
 
         // The agent names its session anew when the work has moved on.
         daemon.MapPost("/sessions/{id:guid}/title", async (Guid id, TitleInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>

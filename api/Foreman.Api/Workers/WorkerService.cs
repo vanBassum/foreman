@@ -24,8 +24,19 @@ public sealed record PairingTokenDto(string Token, Guid WorkerId, string WorkerN
 /// <summary>A pairing as the user sees it before allowing it.</summary>
 public sealed record PairingInfoDto(string UserCode, string WorkerName);
 
-/// <summary>A person's message the agent has not had yet. <see cref="From"/>: "Ann", or "ChatGPT for Ann".</summary>
-public sealed record JobMessageDto(long Id, string From, string Text);
+/// <summary>A file that goes with a message: the daemon downloads it (GET /api/worker/attachments/{id}) and checks it against <see cref="Sha256"/>.</summary>
+public sealed record JobAttachmentDto(Guid Id, string Name, string ContentType, long Size, bool Image, string Sha256);
+
+/// <summary>
+/// A person's message the agent has not had yet. <see cref="From"/>: "Ann", or "ChatGPT for Ann".
+/// <see cref="Attachments"/>: left out when none went with it.
+/// </summary>
+public sealed record JobMessageDto(
+    long Id,
+    string From,
+    string Text,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<JobAttachmentDto>? Attachments = null);
 
 /// <summary>
 /// A session for the daemon to work on: the project's repositories, the
@@ -75,6 +86,9 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     public const int MaxCapacity = 8;
     public const int MaxSteps = 200;
     public const int StepMaxLength = 500;
+
+    /// <summary>What a daemon says it can do with its poll: one that receives attachments says this.</summary>
+    public const string AttachmentsFeature = "attachments";
 
     // No vowels, no look-alikes: nothing to misread, no words (RFC 8628 §6.1).
     private const string UserCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ";
@@ -192,8 +206,11 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     /// <paramref name="capacity"/>. The rest stay queued. A lower limit lets
     /// running sessions finish; a higher one takes more at this poll.
     /// </summary>
-    public async Task<PollResultDto> Poll(Guid workerId, int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct)
+    /// <param name="features">What the daemon can do (<see cref="AttachmentsFeature"/>); an older one says nothing.</param>
+    public async Task<PollResultDto> Poll(Guid workerId, int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct,
+        IReadOnlyCollection<string>? features = null)
     {
+        var attachments = features?.Contains(AttachmentsFeature) == true;
         var now = Now;
         var runningIds = running.ToList();
         var reported = Math.Clamp(capacity, 0, MaxCapacity);
@@ -240,13 +257,14 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                     .SetProperty(s => s.Status, AgentSessionStatus.Running)
                     .SetProperty(s => s.WorkerId, workerId)
                     .SetProperty(s => s.UpdatedAt, now), ct);
-            if (taken == 1) jobs.Add(await Job(candidate.Id, ct));
+            if (taken == 1) jobs.Add(await Job(candidate.Id, attachments, ct));
         }
         await transaction.CommitAsync(ct);
         return new PollResultDto(worker.Id, worker.Name, jobs);
     }
 
-    private async Task<WorkerJobDto> Job(Guid sessionId, CancellationToken ct)
+    /// <param name="attachments">Whether the daemon receives attachments; an older one gets their names in the text instead, so the agent knows.</param>
+    private async Task<WorkerJobDto> Job(Guid sessionId, bool attachments, CancellationToken ct)
     {
         var session = await db.AgentSessions.AsNoTracking().SingleAsync(s => s.Id == sessionId, ct);
         var project = await db.Projects.AsNoTracking().Include(p => p.Repositories).SingleAsync(p => p.Id == session.ProjectId, ct);
@@ -266,6 +284,23 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             var person = names.GetValueOrDefault(m.AuthorUserId ?? Guid.Empty, "?");
             return m.AuthorKind == ActorKind.Ai ? $"{m.AuthorName} for {person}" : person;
         }
+        var messageIds = messages.Select(m => m.Id).ToList();
+        var files = (await db.Attachments.AsNoTracking()
+                .Where(a => a.MessageId != null && messageIds.Contains(a.MessageId.Value))
+                .ToListAsync(ct))
+            .OrderBy(a => a.Position)
+            .GroupBy(a => a.MessageId!.Value)
+            .ToDictionary(g => g.Key, g => g.Select(a =>
+                new JobAttachmentDto(a.Id, a.Name, a.ContentType, a.Size, a.IsImage, Convert.ToHexStringLower(a.Sha256))).ToList());
+        JobMessageDto ToJob(SessionMessage m)
+        {
+            var attached = files.GetValueOrDefault(m.Id);
+            if (attached is null) return new JobMessageDto(m.Id, From(m), m.Text);
+            if (attachments) return new JobMessageDto(m.Id, From(m), m.Text, attached);
+            var names = string.Join(", ", attached.Select(a => a.Name));
+            return new JobMessageDto(m.Id, From(m),
+                $"{m.Text}\n\n[Attached in Foreman, but this worker is too old to receive files: {names}. Ask the person to update the worker.]".TrimStart());
+        }
 
         return new WorkerJobDto(
             session.Id,
@@ -273,12 +308,28 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
             project.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList(),
             checkout,
             session.AgentSessionId,
-            messages.Select(m => new JobMessageDto(m.Id, From(m), m.Text)).ToList(),
+            messages.Select(ToJob).ToList(),
             session.Title,
             project.Id,
             AgentModels.ModelOf(session.Model),
             AgentModels.ContextLimitOf(session.ContextLimit),
             AgentModels.EffortOf(session.Effort));
+    }
+
+    /// <summary>
+    /// The bytes of an attachment for the daemon: only of a message of a
+    /// session this worker runs now. Anything else is not found.
+    /// </summary>
+    public async Task<AttachmentFile> ReadAttachment(Guid workerId, Guid attachmentId, CancellationToken ct)
+    {
+        var attachment = await db.Attachments.AsNoTracking()
+            .Where(a => a.Id == attachmentId && a.MessageId != null
+                && db.AgentSessions.Any(s => s.Id == a.SessionId && s.WorkerId == workerId
+                    && (s.Status == AgentSessionStatus.Running || s.Status == AgentSessionStatus.Waiting)))
+            .SingleOrDefaultAsync(ct)
+            ?? throw WorkspaceException.NotFound("attachment");
+        var data = await db.AttachmentContents.Where(c => c.AttachmentId == attachmentId).Select(c => c.Data).SingleAsync(ct);
+        return new AttachmentFile(Attachments.ToDto(attachment), data);
     }
 
     /// <summary>The project of each of these sessions, for processes a daemon reports by session only.</summary>

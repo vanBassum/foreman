@@ -25,7 +25,10 @@ public sealed record Repository(Guid Id, string Name, string Url);
 
 public sealed record Checkout(Guid Id, Guid ProjectId, Guid WorkerId, string Branch, string Path);
 
-public sealed record JobMessage(long Id, string From, string Text);
+/// <summary>A file that came with a message; <see cref="Sha256"/> in hex, to check the download against.</summary>
+public sealed record JobAttachment(Guid Id, string Name, string ContentType, long Size, bool Image, string Sha256);
+
+public sealed record JobMessage(long Id, string From, string Text, IReadOnlyList<JobAttachment>? Attachments = null);
 
 public sealed record Job(
     Guid SessionId,
@@ -91,7 +94,32 @@ public sealed class ForemanClient(HttpClient http)
     /// and the subscription's usage limits as last known (for the owner alone).
     /// </summary>
     public Task<PollResult> Poll(int capacity, IReadOnlyCollection<Guid> running, IReadOnlyList<DevProcessReport> processes, UsageReport? usage, CancellationToken ct) =>
-        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes, usage }, ct);
+        Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes, usage, features = Features }, ct);
+
+    /// <summary>What this daemon can do, so Foreman sends what it can take: files with messages.</summary>
+    public static readonly string[] Features = ["attachments"];
+
+    /// <summary>Writes a file of a message of a session this worker runs to the stream; more than <paramref name="max"/> bytes is refused.</summary>
+    public async Task DownloadAttachment(Guid attachmentId, Stream into, long max, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/worker/attachments/{attachmentId}");
+        if (Token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        if (response.StatusCode == HttpStatusCode.Unauthorized && Token is not null) throw new UnpairedException();
+        if (!response.IsSuccessStatusCode) throw new HttpRequestException($"GET attachment: {(int)response.StatusCode}", null, response.StatusCode);
+        if (response.Content.Headers.ContentLength > max) throw new InvalidDataException("larger than a worker takes");
+        await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await body.ReadAsync(buffer, timeout.Token)) > 0)
+        {
+            if ((total += read) > max) throw new InvalidDataException("larger than a worker takes");
+            await into.WriteAsync(buffer.AsMemory(0, read), timeout.Token);
+        }
+    }
 
     public Task<Checkout> ReportCheckout(Guid sessionId, string path, string branch, CancellationToken ct) =>
         Send<Checkout>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/checkout", new { path, branch }, ct);

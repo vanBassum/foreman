@@ -26,6 +26,8 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<AgentSession> AgentSessions => Set<AgentSession>();
     public DbSet<SessionMessage> SessionMessages => Set<SessionMessage>();
     public DbSet<Goal> Goals => Set<Goal>();
+    public DbSet<Attachment> Attachments => Set<Attachment>();
+    public DbSet<AttachmentContent> AttachmentContents => Set<AttachmentContent>();
 
     /// <summary>ASP.NET Core Data Protection keys (encrypt the session cookie). Shared by every API instance.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -206,6 +208,28 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             e.Property(m => m.Text).HasMaxLength(SessionMessage.TextMaxLength);
             e.HasIndex(m => new { m.SessionId, m.Id });
             e.HasOne<User>().WithMany().HasForeignKey(m => m.AuthorUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasMany(m => m.Attachments).WithOne().HasForeignKey(a => a.MessageId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<Attachment>(e =>
+        {
+            e.Property(a => a.Name).HasMaxLength(Attachment.NameMaxLength);
+            e.Property(a => a.ContentType).HasMaxLength(Attachment.ContentTypeMaxLength);
+            e.Property(a => a.UploadedByClient).HasMaxLength(McpClient.NameMaxLength);
+            e.Property(a => a.Sha256).HasMaxLength(32);
+            e.HasIndex(a => a.MessageId);
+            e.HasIndex(a => new { a.UploadedByUserId, a.MessageId });
+            // Gone with the project, and with the session (its messages take theirs along).
+            e.HasOne<Project>().WithMany().HasForeignKey(a => a.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<AgentSession>().WithMany().HasForeignKey(a => a.SessionId).OnDelete(DeleteBehavior.Cascade);
+            // Users are blocked, never deleted.
+            e.HasOne<User>().WithMany().HasForeignKey(a => a.UploadedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        b.Entity<AttachmentContent>(e =>
+        {
+            e.HasKey(c => c.AttachmentId);
+            e.HasOne<Attachment>().WithOne().HasForeignKey<AttachmentContent>(c => c.AttachmentId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }
