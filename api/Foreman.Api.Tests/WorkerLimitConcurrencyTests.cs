@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
 using Foreman.Api.Workers;
+using Foreman.Api.Workspace;
 
 namespace Foreman.Api.Tests;
 
@@ -120,7 +121,8 @@ public sealed class WorkerLimitConcurrencyTests : IDisposable
     {
         await using var db = Context();
         var audit = new AuditLog(db, new HttpContextAccessor(), TimeProvider.System, NullLogger<AuditLog>.Instance);
-        return await new WorkerService(db, TimeProvider.System, audit).Poll(workerId, WorkerService.MaxCapacity, [], CancellationToken.None);
+        var environments = new EnvironmentStore(db, TimeProvider.System, new WorkerEnvironments(TimeProvider.System));
+        return await new WorkerService(db, TimeProvider.System, audit, environments).Poll(workerId, WorkerService.MaxCapacity, [], CancellationToken.None);
     }
 
     private async Task<List<AgentSession>> RunningOn(Guid workerId)

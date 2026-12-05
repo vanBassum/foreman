@@ -175,15 +175,57 @@ export interface Workspace {
   processes: Process[]
   /** Those still to reach first, then done and cancelled. */
   goals: Goal[]
+  /** One for every project. */
+  environments: Environment[]
 }
 
 /**
- * A long-running process on a worker (an API, a dev server) in a session's
- * folder. The daemon runs it; it keeps running after the agent's turn.
+ * Where a project's environment stands: no worker set (none), its worker has
+ * not taken it up (waiting), switching (applying), running, or the last
+ * change failed and it runs what ran before (failed).
  */
+export type EnvironmentStatus =
+  "none" | "waiting" | "applying" | "running" | "failed"
+
+export interface EnvironmentRepository {
+  id: string
+  name: string
+  /** What it should run: a branch, tag or commit; null for the default branch. */
+  ref: string | null
+  /** The commit it runs, as its worker reports it. */
+  commit: string | null
+}
+
+/** A process the environment runs, as set; how it runs is among the workspace's processes. */
+export interface EnvironmentProcess {
+  id: string
+  name: string
+  command: string
+  /** Relative to the environment's folder; "." for the folder itself. */
+  directory: string
+}
+
 /**
- * A long-running process of a project on a worker: in the project's own
- * folder there (sessionId null), or in a session's folder, on its branch.
+ * A project's development environment: its own folder on one worker, every
+ * repository on a ref, and the apps running there as processes. It runs
+ * apart from the sessions; switching to another ref needs no agent.
+ */
+export interface Environment {
+  projectId: string
+  workerId: string | null
+  /** Goes up with every change; the worker carries out the latest. */
+  generation: number
+  status: EnvironmentStatus
+  /** Why the latest change failed. */
+  error: string | null
+  repositories: EnvironmentRepository[]
+  processes: EnvironmentProcess[]
+}
+
+/**
+ * A long-running process of a project on a worker: of the project's
+ * environment (sessionId null), or a session's own, in its folder on its
+ * branch, to try something apart.
  */
 export interface Process {
   id: string

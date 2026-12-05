@@ -27,6 +27,7 @@ builder.Services.AddForemanRateLimiting();
 builder.Services.AddForemanAuth(config, builder.Environment);
 builder.Services.AddForemanMcp(config);
 builder.Services.AddScoped<WorkspaceService>();
+builder.Services.AddScoped<EnvironmentStore>();
 builder.Services.AddForemanWorkers();
 builder.Services.AddForemanForwarding(config);
 builder.Services.ConfigureHttpJsonOptions(o =>

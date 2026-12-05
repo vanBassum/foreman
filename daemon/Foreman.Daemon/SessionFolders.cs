@@ -7,8 +7,9 @@ namespace Foreman.Daemon;
 /// A session's working folder: "&lt;work&gt;/&lt;project&gt;/&lt;session&gt;", with a
 /// subfolder per repository of the project. Each is a git worktree on the
 /// session's own branch, so sessions side by side do not touch each other's
-/// files. The clones they come from live in ".foreman/repos", one per
-/// repository, fetched before a new worktree is made.
+/// files. The project's environment has a folder beside them, "main", with
+/// detached worktrees on the refs it runs. The clones they come from live in
+/// ".foreman/repos", one per repository, fetched before a worktree is made or moved.
 /// </summary>
 public sealed class SessionFolders(DaemonOptions options, ILogger<SessionFolders> logger)
 {
@@ -64,46 +65,92 @@ public sealed class SessionFolders(DaemonOptions options, ILogger<SessionFolders
         return (folder, branch);
     }
 
-    /// <summary>The folder name of a project's own folder, beside its sessions' (whose names are 8 hex digits).</summary>
+    /// <summary>The folder name of a project's environment, beside its sessions' (whose names are 8 hex digits).</summary>
     public const string ProjectFolderName = "main";
 
+    /// <summary>The project's environment's folder: "&lt;work&gt;/&lt;project&gt;/main".</summary>
+    public string EnvironmentFolder(string projectName) =>
+        Path.Combine(options.WorkDirectory, Slug(projectName), ProjectFolderName);
+
     /// <summary>
-    /// The project's own folder, "&lt;work&gt;/&lt;project&gt;/main", where its
-    /// processes run: every repository on the head of its default branch,
-    /// detached, so nothing is committed there by accident. Each time, a
-    /// repository is brought to the latest of it, unless it has changes.
+    /// Brings a repository of the environment's folder to <paramref name="ref"/>
+    /// (a branch, a session's own included, a tag or a commit; null for the head
+    /// of the default branch), detached, so nothing is committed there by
+    /// accident. Fetches first, so a branch runs its latest commit. Returns the
+    /// commit, or null for an empty repository. Refuses a folder with changes:
+    /// they would be lost, or mixed in.
     /// </summary>
-    public async Task<string> PrepareProject(Job job, CancellationToken ct)
+    public async Task<string?> CheckoutEnvironment(string folder, Repository repository, string? @ref, CancellationToken ct)
     {
-        var folder = Path.Combine(options.WorkDirectory, Slug(job.ProjectName), ProjectFolderName);
-        Directory.CreateDirectory(folder);
-        foreach (var repository in job.Repositories)
+        var target = Path.Combine(folder, repository.Name);
+        var gate = _locks.GetOrAdd(repository.Id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
         {
-            var target = Path.Combine(folder, repository.Name);
-            var gate = _locks.GetOrAdd(repository.Id, _ => new SemaphoreSlim(1, 1));
-            await gate.WaitAsync(ct);
-            try
+            var clone = await Clone(repository, ct);
+            var commit = await Resolve(clone, @ref, ct);
+            if (commit is null)
             {
-                var clone = await Clone(repository, ct);
-                var head = await Succeeds(clone, ct, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD");
-                if (!Directory.Exists(target))
-                {
-                    if (head) await Git(clone, ct, "worktree", "add", "--detach", target, "origin/HEAD");
-                    else Directory.CreateDirectory(target);
-                }
-                else if (head && Path.Exists(Path.Combine(target, ".git")))
-                {
-                    var status = await Processes.Run("git", ["status", "--porcelain"], target, ct);
-                    if (status.ExitCode == 0 && status.Output.Trim().Length == 0)
-                        await Git(target, ct, "checkout", "--detach", "origin/HEAD");
-                }
+                if (@ref is not null) throw new InvalidOperationException($"{repository.Name}: there is no branch, tag or commit \"{@ref}\" on this worker.");
+                Directory.CreateDirectory(target);
+                return null;
             }
-            finally
+            if (!Path.Exists(Path.Combine(target, ".git")))
             {
-                gate.Release();
+                if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
+                    throw new InvalidOperationException($"{repository.Name}: the folder {target} is in the way; it is not a checkout.");
+                if (Directory.Exists(target)) Directory.Delete(target);
+                await Git(clone, ct, "worktree", "prune");
+                await Git(clone, ct, "worktree", "add", "--detach", target, commit);
+                return commit;
             }
+            var status = await Processes.Run("git", ["status", "--porcelain"], target, ct);
+            if (status.ExitCode != 0) throw new InvalidOperationException($"{repository.Name}: git status failed: {status.Error.Trim()}");
+            if (status.Output.Trim().Length > 0)
+                throw new InvalidOperationException($"{repository.Name}: the environment's folder has changes nobody committed; commit or discard them first.");
+            await Git(target, ct, "checkout", "--detach", commit);
+            return commit;
         }
-        return folder;
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>The commit a folder of the environment has checked out; null when it has none.</summary>
+    public static async Task<string?> CurrentCommit(string target, CancellationToken ct)
+    {
+        if (!Path.Exists(Path.Combine(target, ".git"))) return null;
+        var result = await Processes.Run("git", ["rev-parse", "--verify", "--quiet", "HEAD"], target, ct);
+        return result.ExitCode == 0 ? result.Output.Trim() : null;
+    }
+
+    /// <summary>
+    /// The commit a ref names in the clone: a branch (of this worker, such as a
+    /// session's own even when not pushed, or of the remote, whichever is
+    /// ahead: the clone's own default branch never moves), a tag, or a commit.
+    /// Null when there is none.
+    /// </summary>
+    internal static async Task<string?> Resolve(string clone, string? @ref, CancellationToken ct)
+    {
+        // Never one git could read as an option.
+        if (@ref is not null && (@ref.Length == 0 || @ref.StartsWith('-') || @ref.Any(char.IsWhiteSpace)))
+            throw new InvalidOperationException($"\"{@ref}\" is not a branch, tag or commit.");
+        if (@ref is null) return await Commit(clone, "refs/remotes/origin/HEAD", ct);
+
+        var local = await Commit(clone, $"refs/heads/{@ref}", ct);
+        var remote = await Commit(clone, $"refs/remotes/origin/{@ref}", ct);
+        if (local is not null && remote is not null)
+            return local == remote || await Succeeds(clone, ct, "merge-base", "--is-ancestor", local, remote) ? remote : local;
+        return local ?? remote
+            ?? await Commit(clone, $"refs/tags/{@ref}", ct)
+            ?? await Commit(clone, @ref, ct);
+    }
+
+    private static async Task<string?> Commit(string clone, string name, CancellationToken ct)
+    {
+        var result = await Processes.Run("git", ["rev-parse", "--verify", "--quiet", $"{name}^{{commit}}"], clone, ct);
+        return result.ExitCode == 0 && result.Output.Trim() is { Length: > 0 } commit ? commit : null;
     }
 
     private async Task<string> Clone(Repository repository, CancellationToken ct)
