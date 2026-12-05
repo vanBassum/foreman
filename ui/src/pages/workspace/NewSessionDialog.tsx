@@ -26,6 +26,13 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 
+import {
+  AttachButton,
+  DropZone,
+  PendingFiles,
+  useAddFiles,
+} from "./AttachmentBits"
+import { pastedFiles, usePendingAttachments } from "./attachments"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /**
@@ -82,7 +89,14 @@ function NewSessionForm({
   // The user's own workers, and those lent to the chosen project.
   const lent = projects.find((p) => p.id === projectId)?.lentWorkers ?? []
   const usable = workers.filter((w) => w.mine || lent.includes(w.id))
-  const ready = projectId && message.trim() && !busy
+  const pending = usePendingAttachments(projectId || null)
+  const addFiles = useAddFiles(pending)
+  // A message, files or both; files only once all of them are uploaded.
+  const ready =
+    projectId &&
+    (message.trim() !== "" || pending.ids.length > 0) &&
+    !pending.blocked &&
+    !busy
 
   return (
     <DialogContent>
@@ -99,7 +113,9 @@ function NewSessionForm({
               title: title.trim(),
               message: message.trim(),
               goalId: goalId === NONE ? null : goalId,
+              attachmentIds: pending.ids,
             })
+            pending.clear(true)
           } catch {
             // Reported already; the form stays open to try again.
           } finally {
@@ -199,13 +215,32 @@ function NewSessionForm({
             <FieldLabel htmlFor="new-session-message">
               {t("newSession.message")}
             </FieldLabel>
-            <Textarea
-              id="new-session-message"
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              rows={3}
-              placeholder={t("newSession.messagePlaceholder")}
-            />
+            <DropZone
+              pending={pending}
+              className="rounded-md border shadow-xs focus-within:border-ring"
+            >
+              <PendingFiles pending={pending} />
+              <Textarea
+                id="new-session-message"
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                onPaste={(e) => {
+                  const files = pastedFiles(e.clipboardData)
+                  if (files.length === 0) return
+                  e.preventDefault()
+                  addFiles(files)
+                }}
+                rows={3}
+                placeholder={t("newSession.messagePlaceholder")}
+                className="border-0 shadow-none focus-visible:ring-0"
+              />
+              <div className="flex items-center gap-2 px-1 pb-1">
+                <AttachButton pending={pending} disabled={busy || !projectId} />
+                <span className="text-xs text-muted-foreground">
+                  {t("attachments.hint")}
+                </span>
+              </div>
+            </DropZone>
           </Field>
         </FieldGroup>
 

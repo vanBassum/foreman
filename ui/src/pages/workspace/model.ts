@@ -74,6 +74,17 @@ export interface WaitReason {
 
 export type MessageAuthor = Actor | { kind: "agent"; name: string }
 
+/** A file that went with a message, or one uploaded and not sent yet. */
+export interface Attachment {
+  id: string
+  name: string
+  contentType: string
+  /** In bytes. */
+  size: number
+  /** A PNG, JPEG, GIF or WebP by its bytes: shown inline. Anything else is a download. */
+  image: boolean
+}
+
 export interface Message {
   /** Increasing: the order of the conversation. */
   id: number
@@ -82,6 +93,8 @@ export interface Message {
   /** What the agent did along the way, one line each. */
   steps: string[]
   createdAt: string
+  /** The files that went with it; left out when none did. */
+  attachments?: Attachment[]
 }
 
 /** A coding agent at work in one checkout. */
