@@ -23,8 +23,7 @@ import {
   ALL,
   Files,
   OfSession,
-  Terminals,
-  useSessionProcesses,
+  SessionTerminals,
   WorkerSelect,
 } from "./ToolPanel"
 import { useWorkspace } from "./WorkspaceProvider"
@@ -32,7 +31,7 @@ import { useWorkspace } from "./WorkspaceProvider"
 /* -------------------------------------------------------------------------- */
 /*  The workspace on a phone: no panes side by side and no panel below, but  */
 /*  one session at a time. A bar names it and switches to another; tabs      */
-/*  below give the conversation, the session's own terminals, the files and  */
+/*  below give the conversation, the terminals, the files and                */
 /*  its details (its apps among them) each the whole screen. The project's   */
 /*  apps run in its environment, reached from the sidebar.                   */
 /* -------------------------------------------------------------------------- */
@@ -116,11 +115,6 @@ function SessionSwitcher({ active }: { active: Session | undefined }) {
   )
 }
 
-/** The processes the session runs of its own. */
-function OwnTerminals({ session }: { session: Session }) {
-  return <Terminals processes={useSessionProcesses(session)} />
-}
-
 /** Files: a worker to choose above them. */
 function PerWorker() {
   const [workerId, setWorkerId] = useState(ALL)
@@ -178,10 +172,10 @@ export function MobileWorkspace() {
 
         <div className="relative min-h-0 flex-1">
           <TabsContent value="chat" forceMount className={PANEL}>
-            {active ? <SessionView session={active} header={false} /> : none}
+            {active ? <SessionView session={active} /> : none}
           </TabsContent>
           <TabsContent value="terminal" className={PANEL}>
-            {active ? <OwnTerminals session={active} /> : none}
+            {active ? <SessionTerminals key={active.id} session={active} /> : none}
           </TabsContent>
           <TabsContent value="files" className={PANEL}>
             <PerWorker />

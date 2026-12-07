@@ -1,12 +1,14 @@
 import { useState, type ReactNode } from "react"
 import {
   AppWindow,
+  ChevronRight,
+  Circle,
   CircleCheck,
+  CircleDot,
+  CircleSlash,
   ExternalLink,
   FolderGit2,
-  GitBranch,
   Plus,
-  Server,
   Square,
   Trash2,
 } from "lucide-react"
@@ -28,6 +30,7 @@ import {
 } from "@/components/ui/select"
 
 import { ApiError } from "@/lib/api"
+import { cn } from "@/lib/utils"
 
 import {
   deleteSession,
@@ -36,13 +39,19 @@ import {
   WORKSPACE_KEY,
 } from "./api"
 import { appUrl, mentionedPorts } from "./apps"
-import { ProcessDot } from "./ProcessBits"
+import {
+  EnvironmentDot,
+  environmentHealth,
+  environmentProcesses,
+  ProcessDot,
+} from "./ProcessBits"
 
-import type { Message, Process, Session } from "./model"
+import type { Goal, GoalStatus, Message, Process, Session } from "./model"
 import {
   ContextMeter,
   modelName,
   StartedBy,
+  StatusDot,
   tokens,
   useClockTime,
   useTimeAgo,
@@ -52,17 +61,36 @@ import { useWorkspace } from "./WorkspaceProvider"
 /** How many of the agent's last steps the activity list shows. */
 const ACTIVITY = 5
 
+/** How many of the project's goals show before "All goals". */
+const GOALS = 5
+
 /* -------------------------------------------------------------------------- */
-/*  The session in front, as tabs of the panel below: its project and         */
-/*  repositories, where and since when it runs, what the agent did last, and  */
-/*  its apps. Below rather than beside, so it fits a phone as well.           */
+/*  The session in front, as one quiet column: the inspector beside the       */
+/*  sessions, and the Info tab on a phone. The session itself first, then    */
+/*  its project's goals, the apps (the session's own, temporary ones, and     */
+/*  the project's environment), and what the agent did last. Usage and the   */
+/*  repositories are folded away: rarely needed, always there.               */
 /* -------------------------------------------------------------------------- */
 
-/** A quiet section: a small muted heading, no rules between them. */
-function Block({ title, children }: { title: string; children: ReactNode }) {
+/** A section: a small heading, no box around it; sections are divided by a rule. */
+function Block({
+  title,
+  action,
+  children,
+}: {
+  title: string
+  /** A small link or button at the heading's right. */
+  action?: ReactNode
+  children: ReactNode
+}) {
   return (
-    <section className="flex flex-col gap-2 px-4 py-3">
-      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+    <section className="flex flex-col gap-2 px-3 py-3">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+          {title}
+        </h3>
+        {action}
+      </div>
       {children}
     </section>
   )
@@ -70,9 +98,11 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 text-xs">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="min-w-0 truncate text-right">{children}</span>
+    <div className="flex min-h-6 items-center justify-between gap-3 text-xs">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span className="flex min-w-0 items-center justify-end truncate text-right">
+        {children}
+      </span>
     </div>
   )
 }
@@ -114,7 +144,7 @@ function SessionGoal({ session }: { session: Session }) {
     >
       <SelectTrigger
         size="sm"
-        className="max-w-48"
+        className="h-6 max-w-44 border-transparent px-1.5 text-xs shadow-none hover:border-input dark:bg-transparent"
         aria-label={t("details.goal")}
       >
         <SelectValue />
@@ -187,7 +217,7 @@ function SessionActions({ session }: { session: Session }) {
     )
   }
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <div className="-mx-1 flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
       {busy && (
         <Action
           icon={<Square />}
@@ -231,6 +261,234 @@ function SessionActions({ session }: { session: Session }) {
   )
 }
 
+function SessionBlock({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const clock = useClockTime()
+  const { checkout, worker } = useSessionWorker(session)
+  return (
+    <Block title={t("details.session")}>
+      <Row label={t("details.status")}>
+        <span className="inline-flex items-center gap-1.5">
+          <StatusDot status={session.status} />
+          {t(`workspace.status.${session.status}`)}
+        </span>
+      </Row>
+      <Row label={t("details.worker")}>
+        {worker ? (
+          <span
+            className="inline-flex min-w-0 items-center gap-1.5"
+            title={worker.online ? undefined : t("workspace.workerOffline")}
+          >
+            <span
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                worker.online ? "bg-primary" : "bg-muted-foreground/40"
+              )}
+            />
+            <span className="truncate">{worker.name}</span>
+          </span>
+        ) : (
+          <span className="text-muted-foreground">{t("details.noWorker")}</span>
+        )}
+      </Row>
+      <Row label={t("details.branch")}>
+        {checkout ? (
+          <span className="truncate font-mono" title={checkout.branch}>
+            {checkout.branch}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+      </Row>
+      {session.model ? (
+        <Row label={t("details.model")}>
+          <span
+            className="truncate"
+            title={t("details.modelValue", {
+              model: modelName(session.model),
+              effort: session.effort,
+              limit: tokens(session.contextLimit),
+            })}
+          >
+            {modelName(session.model)}
+            <span className="text-muted-foreground"> · {session.effort}</span>
+          </span>
+        </Row>
+      ) : null}
+      {session.contextTokens ? (
+        <Row label={t("details.context")}>
+          <ContextMeter session={session} className="h-auto px-0" />
+        </Row>
+      ) : null}
+      <Row label={t("details.started")}>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          {clock(session.createdAt)}
+          <StartedBy actor={session.startedBy} />
+        </span>
+      </Row>
+      <Row label={t("details.goal")}>
+        <SessionGoal session={session} />
+      </Row>
+      <SessionActions session={session} />
+    </Block>
+  )
+}
+
+const GOAL_ICON: Record<GoalStatus, ReactNode> = {
+  open: <Circle className="text-muted-foreground" />,
+  inProgress: <CircleDot className="text-primary" />,
+  done: <CircleCheck className="text-primary" />,
+  cancelled: <CircleSlash className="text-muted-foreground" />,
+}
+
+/** The project's goals still to reach, the session's own on top. */
+function GoalsBlock({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const { goals } = useWorkspace()
+  const own = goals.filter(
+    (g) =>
+      g.projectId === session.projectId &&
+      (g.id === session.goalId ||
+        g.status === "open" ||
+        g.status === "inProgress")
+  )
+  if (own.length === 0) return null
+  const linkedFirst = [
+    ...own.filter((g) => g.id === session.goalId),
+    ...own.filter((g) => g.id !== session.goalId),
+  ]
+  return (
+    <Block
+      title={t("goals.title")}
+      action={
+        <Link
+          to={`/projects/${encodeURIComponent(session.projectId)}`}
+          className="text-xs text-muted-foreground hover:text-foreground"
+        >
+          {t("details.allGoals")}
+        </Link>
+      }
+    >
+      <ul className="flex flex-col gap-1">
+        {linkedFirst.slice(0, GOALS).map((g) => (
+          <GoalRow key={g.id} goal={g} linked={g.id === session.goalId} />
+        ))}
+      </ul>
+    </Block>
+  )
+}
+
+function GoalRow({ goal, linked }: { goal: Goal; linked: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <li
+      className="flex items-center gap-2 text-xs [&_svg]:size-3.5 [&_svg]:shrink-0"
+      title={t(`goals.statuses.${goal.status}`)}
+    >
+      {GOAL_ICON[goal.status]}
+      <span className={cn("min-w-0 flex-1 truncate", linked && "font-medium")}>
+        {goal.title}
+      </span>
+      {linked && (
+        <span className="shrink-0 text-muted-foreground">
+          {t("details.thisSession")}
+        </span>
+      )}
+    </li>
+  )
+}
+
+function ActivityBlock({ messages }: { messages: Message[] }) {
+  const { t } = useTranslation()
+  const ago = useTimeAgo()
+  const activity = messages
+    .filter((m) => m.author.kind === "agent")
+    .flatMap((m) => m.steps.map((step) => ({ step, at: m.createdAt })))
+    .slice(-ACTIVITY)
+    .reverse()
+  return (
+    <Block title={t("details.activity")}>
+      {activity.length ? (
+        <ul className="flex flex-col gap-1.5">
+          {activity.map((a, i) => (
+            <li key={i} className="flex items-center gap-2 text-xs">
+              <CircleCheck className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate" title={a.step}>
+                {a.step}
+              </span>
+              <span className="shrink-0 text-muted-foreground">
+                {ago(a.at)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {t("details.noActivity")}
+        </p>
+      )}
+    </Block>
+  )
+}
+
+/** What is seldom needed: the agent's usage and the project's repositories, folded. */
+function MoreBlock({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const { projects } = useWorkspace()
+  const project = projects.find((p) => p.id === session.projectId)
+  const usage = session.usage
+  return (
+    <details className="group/more px-3 py-2">
+      <summary className="flex cursor-pointer list-none items-center gap-1 py-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <ChevronRight className="size-3.5 transition-transform group-open/more:rotate-90" />
+        {t("details.more")}
+      </summary>
+      <div className="flex flex-col gap-3 pt-2">
+        {usage?.calls ? (
+          <div title={t("details.usageHint")} className="flex flex-col gap-1">
+            <p className="text-xs font-medium">{t("details.usage")}</p>
+            <Row label={t("details.usageCalls")}>
+              {usage.calls.toLocaleString()}
+            </Row>
+            <Row label={t("details.usageInOut")}>
+              {tokens(usage.inputTokens)} / {tokens(usage.outputTokens)}
+            </Row>
+            <Row label={t("details.usageCache")}>
+              {tokens(usage.cacheReadTokens)} / {tokens(usage.cacheWriteTokens)}
+            </Row>
+            {usage.peakContextTokens ? (
+              <Row label={t("details.usagePeak")}>
+                {tokens(usage.peakContextTokens)}
+              </Row>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="flex flex-col gap-1">
+          <p className="text-xs font-medium">{t("details.repositories")}</p>
+          {project?.repositories.length ? (
+            <ul className="flex flex-col gap-1">
+              {project.repositories.map((r) => (
+                <li
+                  key={r.id}
+                  className="flex items-center gap-2 text-xs"
+                  title={r.url}
+                >
+                  <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{r.name}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {t("details.noRepositories")}
+            </p>
+          )}
+        </div>
+      </div>
+    </details>
+  )
+}
+
 export function SessionInfo({
   session,
   messages,
@@ -238,138 +496,68 @@ export function SessionInfo({
   session: Session
   messages: Message[]
 }) {
-  const { t } = useTranslation()
-  const { projects } = useWorkspace()
-  const clock = useClockTime()
-  const ago = useTimeAgo()
-  const project = projects.find((p) => p.id === session.projectId)
-  const { checkout, worker } = useSessionWorker(session)
-  const activity = messages
-    .filter((m) => m.author.kind === "agent")
-    .flatMap((m) => m.steps.map((step) => ({ step, at: m.createdAt })))
-    .slice(-ACTIVITY)
-    .reverse()
-
   return (
-    <div className="grid h-full grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] content-start overflow-y-auto">
-      <Block title={t("details.project")}>
-        <p className="truncate text-sm font-medium">{project?.name}</p>
-        {project?.repositories.length ? (
-          <ul className="flex flex-col gap-1.5">
-            {project.repositories.map((r) => (
-              <li
-                key={r.id}
-                className="flex items-center gap-2 text-xs"
-                title={r.url}
-              >
-                <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{r.name}</span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            {t("details.noRepositories")}
-          </p>
-        )}
-      </Block>
-
+    <div className="flex h-full flex-col divide-y overflow-y-auto">
+      <SessionBlock session={session} />
+      <GoalsBlock session={session} />
       <SessionApps session={session} messages={messages} />
-
-      <Block title={t("details.session")}>
-        <Row label={t("details.started")}>{clock(session.createdAt)}</Row>
-        <Row label={t("details.startedBy")}>
-          <StartedBy actor={session.startedBy} />
-        </Row>
-        <Row label={t("details.worker")}>
-          {worker?.name ?? (
-            <span className="text-muted-foreground">
-              {t("details.noWorker")}
-            </span>
-          )}
-        </Row>
-        {session.model ? (
-          <Row label={t("details.model")}>
-            {t("details.modelValue", {
-              model: modelName(session.model),
-              effort: session.effort,
-              limit: tokens(session.contextLimit),
-            })}
-          </Row>
-        ) : null}
-        {session.contextTokens ? (
-          <Row label={t("details.context")}>
-            <ContextMeter session={session} className="px-0" />
-          </Row>
-        ) : null}
-        <Row label={t("details.branch")}>
-          {checkout ? (
-            <span className="inline-flex items-center gap-1 font-mono">
-              <GitBranch className="size-3 shrink-0" />
-              {checkout.branch}
-            </span>
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          )}
-        </Row>
-        <Row label={t("details.goal")}>
-          <SessionGoal session={session} />
-        </Row>
-        <SessionActions session={session} />
-      </Block>
-
-      {session.usage?.calls ? (
-        <Block title={t("details.usage")}>
-          <div title={t("details.usageHint")} className="flex flex-col gap-2">
-            <Row label={t("details.usageCalls")}>
-              {session.usage.calls.toLocaleString()}
-            </Row>
-            <Row label={t("details.usageInOut")}>
-              {tokens(session.usage.inputTokens)} /{" "}
-              {tokens(session.usage.outputTokens)}
-            </Row>
-            <Row label={t("details.usageCache")}>
-              {tokens(session.usage.cacheReadTokens)} /{" "}
-              {tokens(session.usage.cacheWriteTokens)}
-            </Row>
-            {session.usage.peakContextTokens ? (
-              <Row label={t("details.usagePeak")}>
-                {tokens(session.usage.peakContextTokens)}
-              </Row>
-            ) : null}
-          </div>
-        </Block>
-      ) : null}
-
-      <Block title={t("details.activity")}>
-        {activity.length ? (
-          <ul className="flex flex-col gap-1.5">
-            {activity.map((a, i) => (
-              <li key={i} className="flex items-center gap-2 text-xs">
-                <CircleCheck className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate" title={a.step}>
-                  {a.step}
-                </span>
-                <span className="shrink-0 text-muted-foreground">
-                  {ago(a.at)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            {t("details.noActivity")}
-          </p>
-        )}
-      </Block>
+      <ProjectApps projectId={session.projectId} />
+      <ActivityBlock messages={messages} />
+      <MoreBlock session={session} />
     </div>
+  )
+}
+
+/**
+ * The project's apps: what its development environment runs, for everyone
+ * in the project and every session. A session's own apps are temporary and
+ * listed apart, above.
+ */
+function ProjectApps({ projectId }: { projectId: string }) {
+  const { t } = useTranslation()
+  const { environments, processes } = useWorkspace()
+  const environment = environments.find((e) => e.projectId === projectId)
+  const running = environmentProcesses(environment, processes)
+  const health = environmentHealth(environment, running)
+  const listening = running.filter(
+    (p) => p.status === "running" && p.ports.length > 0
+  )
+  return (
+    <Block
+      title={t("details.projectApps")}
+      action={
+        <Link
+          to={`/projects/${encodeURIComponent(projectId)}/environment`}
+          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+        >
+          <EnvironmentDot health={health} />
+          {t("environment.title")}
+        </Link>
+      }
+    >
+      {listening.length > 0 ? (
+        <ul className="flex flex-col gap-0.5">
+          {listening.flatMap((p) =>
+            p.ports.map((port) => (
+              <li key={`${p.id}-${port}`}>
+                <AppLink workerId={p.workerId} port={port} label={p.name} />
+              </li>
+            ))
+          )}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {t(`environment.health.${health}`)}
+        </p>
+      )}
+    </Block>
   )
 }
 
 /**
  * The session's apps: what it runs of its own (in its folder, on its branch),
  * the localhost addresses its agent mentioned, and any other port of its
- * worker. The project's apps run in its environment: a link leads there.
+ * worker. Temporary: they go with the session.
  */
 function SessionApps({
   session,
@@ -378,7 +566,6 @@ function SessionApps({
   session: Session
   messages: Message[]
 }) {
-  const { t } = useTranslation()
   const { processes } = useWorkspace()
   const { worker } = useSessionWorker(session)
   const own = processes.filter((p) => p.sessionId === session.id)
@@ -394,15 +581,7 @@ function SessionApps({
       served={served}
       worker={worker ? { id: worker.id, mine: worker.mine } : null}
       messages={messages}
-    >
-      <Link
-        to={`/projects/${encodeURIComponent(session.projectId)}/environment`}
-        className="flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground"
-      >
-        <Server className="size-3.5" />
-        {t("details.environment")}
-      </Link>
-    </Apps>
+    />
   )
 }
 
@@ -420,16 +599,14 @@ export function AppLink({
       href={appUrl(workerId, { port, path: "/" })}
       target="_blank"
       rel="noreferrer"
-      className="flex items-center gap-2 rounded-md px-1 py-1 text-xs hover:bg-muted"
+      className="group/app -mx-1 flex items-center gap-2 rounded-md px-1 py-1 text-xs hover:bg-muted"
     >
-      <AppWindow className="size-4 shrink-0 text-muted-foreground" />
+      <AppWindow className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate">
         {label && <span className="font-medium">{label} </span>}
-        <span className="font-mono text-muted-foreground">
-          localhost:{port}
-        </span>
+        <span className="font-mono text-muted-foreground">:{port}</span>
       </span>
-      <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
+      <ExternalLink className="size-3.5 shrink-0 text-muted-foreground opacity-0 group-hover/app:opacity-100" />
     </a>
   )
 }
@@ -444,7 +621,6 @@ function Apps({
   served,
   worker,
   messages,
-  children,
 }: {
   own: Process[]
   /** Processes whose ports are not offered again as mentioned. */
@@ -452,15 +628,12 @@ function Apps({
   /** The worker of the session, for the ports it mentioned and any other port; on someone else's only the project's processes open. */
   worker: { id: string; mine: boolean } | null
   messages: Message[]
-  /** Below the apps. */
-  children?: ReactNode
 }) {
   const { t } = useTranslation()
   const [port, setPort] = useState("")
   const [asking, setAsking] = useState(false)
   const mine = worker?.mine ?? false
   const workerId = worker?.id ?? ""
-  const label = (p: Process) => p.name
   const listening = new Set(
     served.filter((p) => p.status === "running").flatMap((p) => p.ports)
   )
@@ -471,9 +644,23 @@ function Apps({
     /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535
 
   return (
-    <Block title={t("details.apps")}>
+    <Block
+      title={t("details.sessionApps")}
+      action={
+        mine && !asking ? (
+          <button
+            type="button"
+            onClick={() => setAsking(true)}
+            className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <Plus className="size-3.5" />
+            {t("details.otherPort")}
+          </button>
+        ) : undefined
+      }
+    >
       {own.length > 0 && (
-        <ul className="flex flex-col gap-1">
+        <ul className="flex flex-col gap-0.5">
           {own.map((p) =>
             p.status === "running" && p.ports.length > 0 ? (
               p.ports.map((listening) => (
@@ -481,17 +668,17 @@ function Apps({
                   <AppLink
                     workerId={p.workerId}
                     port={listening}
-                    label={label(p)}
+                    label={p.name}
                   />
                 </li>
               ))
             ) : (
               <li
                 key={p.id}
-                className="flex items-center gap-2 px-1 py-1 text-xs text-muted-foreground"
+                className="flex items-center gap-2 py-1 text-xs text-muted-foreground"
               >
                 <ProcessDot status={p.status} />
-                <span className="font-medium text-foreground">{label(p)}</span>
+                <span className="font-medium text-foreground">{p.name}</span>
                 <span className="truncate">
                   {p.status === "running"
                     ? t("details.processStarting")
@@ -507,7 +694,7 @@ function Apps({
         </ul>
       )}
       {mentioned.length > 0 && (
-        <ul className="flex flex-col gap-1">
+        <ul className="flex flex-col gap-0.5">
           {mentioned.map((p) => (
             <li key={p}>
               <AppLink workerId={workerId} port={p} />
@@ -515,10 +702,10 @@ function Apps({
           ))}
         </ul>
       )}
-      {own.length === 0 && mentioned.length === 0 && (
+      {own.length === 0 && mentioned.length === 0 && !asking && (
         <p className="text-xs text-muted-foreground">{t("details.appsHint")}</p>
       )}
-      {!mine ? null : asking ? (
+      {mine && asking && (
         <form
           className="flex gap-1.5"
           onSubmit={(e) => {
@@ -545,17 +732,7 @@ function Apps({
             {t("details.open")}
           </Button>
         </form>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setAsking(true)}
-          className="flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground"
-        >
-          <Plus className="size-3.5" />
-          {t("details.otherPort")}
-        </button>
       )}
-      {children}
     </Block>
   )
 }

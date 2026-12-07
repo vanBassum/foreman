@@ -25,24 +25,23 @@ import { cn } from "@/lib/utils"
 import { useMessages } from "./api"
 import { appUrl } from "./apps"
 import type { Process, Session } from "./model"
-import { ProcessDot } from "./ProcessBits"
+import { environmentProcesses, ProcessDot } from "./ProcessBits"
 import { SessionInfo } from "./SessionDetails"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
-/*  The panel below the sessions. Session and terminals follow the session in */
-/*  front (of the focused pane): its details and apps, and the processes it   */
-/*  runs of its own. The project's apps run in its environment, a page of     */
-/*  their own. Files are of a worker, with their own choice of worker.        */
+/*  The drawer below the sessions, folded by default: to watch what runs,     */
+/*  not to type in. Terminals and processes follow the session in front (of   */
+/*  the focused pane): its own, temporary processes, and those of its         */
+/*  project's environment. Files are of a worker, with their own choice.      */
 /* -------------------------------------------------------------------------- */
 
-type Tool = "session" | "terminals" | "files"
+type Tool = "terminals" | "processes" | "files"
 const TOOLS: { id: Tool; label: TranslationKey }[] = [
-  { id: "session", label: "tools.session" },
   { id: "terminals", label: "tools.terminals" },
+  { id: "processes", label: "tools.processes" },
   { id: "files", label: "tools.files" },
 ]
-const PER_WORKER: Tool[] = ["files"]
 export const ALL = "all"
 
 function Terminal({ process: p }: { process: Process }) {
@@ -253,6 +252,195 @@ export function useSessionProcesses(session: Session | undefined) {
   return session ? processes.filter((p) => p.sessionId === session.id) : []
 }
 
+/** The processes of the environment of the session's project. */
+function useEnvironmentProcesses(session: Session | undefined) {
+  const { environments, processes } = useWorkspace()
+  if (!session) return []
+  const environment = environments.find(
+    (e) => e.projectId === session.projectId
+  )
+  return environmentProcesses(environment, processes)
+}
+
+type Scope = "session" | "environment"
+
+/**
+ * The terminals of the session in front: its own processes, or those of its
+ * project's environment. Its own come first when it has any.
+ */
+export function SessionTerminals({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const own = useSessionProcesses(session)
+  const environment = useEnvironmentProcesses(session)
+  const [picked, setPicked] = useState<Scope | null>(null)
+  const scope = picked ?? (own.length > 0 ? "session" : "environment")
+  const scopes: { id: Scope; label: TranslationKey; count: number }[] = [
+    { id: "session", label: "tools.scopeSession", count: own.length },
+    {
+      id: "environment",
+      label: "tools.scopeEnvironment",
+      count: environment.length,
+    },
+  ]
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div
+        role="radiogroup"
+        aria-label={t("tools.scope")}
+        className="flex shrink-0 items-center gap-0.5 border-b px-2 py-1"
+      >
+        {scopes.map(({ id, label, count }) => (
+          <button
+            key={id}
+            type="button"
+            role="radio"
+            aria-checked={scope === id}
+            onClick={() => setPicked(id)}
+            className={cn(
+              "rounded px-2 py-0.5 text-xs",
+              scope === id
+                ? "bg-muted font-medium text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {t(label)}
+            <span className="ml-1.5 text-muted-foreground tabular-nums">
+              {count}
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1">
+        {scope === "session" ? (
+          <Terminals processes={own} />
+        ) : (
+          <Terminals
+            processes={environment}
+            empty="tools.noEnvironmentProcesses"
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Every process of the session's project at a glance: the environment's and
+ * those of its sessions, with where they listen. Stop, restart or remove
+ * here; their output is under Terminals.
+ */
+function ProcessList({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const { processes, sessions, actOnProcess } = useWorkspace()
+  const environment = useEnvironmentProcesses(session)
+  const ofSessions = processes.filter(
+    (p) => p.projectId === session.projectId && p.sessionId !== null
+  )
+  const all = [...environment, ...ofSessions]
+  if (all.length === 0)
+    return (
+      <p className="p-4 text-sm text-muted-foreground">
+        {t("tools.noProcesses")}
+      </p>
+    )
+
+  const owner = (p: Process) =>
+    p.sessionId === null
+      ? t("environment.title")
+      : (sessions.find((s) => s.id === p.sessionId)?.title ?? "")
+
+  return (
+    <div className="h-full overflow-auto">
+      <table className="w-full text-xs">
+        <thead className="sticky top-0 bg-background text-left text-muted-foreground">
+          <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:font-normal">
+            <th>{t("tools.process")}</th>
+            <th className="max-sm:hidden">{t("tools.of")}</th>
+            <th>{t("tools.status")}</th>
+            <th>{t("tools.ports")}</th>
+            <th>
+              <span className="sr-only">{t("tools.actions")}</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {all.map((p) => {
+            const running = p.status === "running"
+            return (
+              <tr key={p.id} className="[&>td]:px-3 [&>td]:py-0.5">
+                <td className="font-medium">{p.name}</td>
+                <td className="max-w-48 truncate text-muted-foreground max-sm:hidden">
+                  {owner(p)}
+                </td>
+                <td className="whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ProcessDot status={p.status} />
+                    {t(
+                      running
+                        ? "tools.running"
+                        : p.status === "failed"
+                          ? "details.processFailed"
+                          : "details.processStopped"
+                    )}
+                  </span>
+                </td>
+                <td className="font-mono">
+                  {running &&
+                    p.ports.map((port) => (
+                      <a
+                        key={port}
+                        href={appUrl(p.workerId, { port, path: "/" })}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mr-2 inline-flex items-center gap-0.5 text-primary hover:underline"
+                      >
+                        :{port}
+                        <ExternalLink className="size-3" />
+                      </a>
+                    ))}
+                </td>
+                <td className="w-0 text-right whitespace-nowrap">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    title={t(running ? "tools.restart" : "tools.start")}
+                    aria-label={t(running ? "tools.restart" : "tools.start")}
+                    onClick={() => void actOnProcess(p, "restart")}
+                  >
+                    {running ? <RotateCw /> : <Play />}
+                  </Button>
+                  {running ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title={t("tools.stop")}
+                      aria-label={t("tools.stop")}
+                      onClick={() => void actOnProcess(p, "stop")}
+                    >
+                      <Square />
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title={t("tools.remove")}
+                      aria-label={t("tools.remove")}
+                      onClick={() => void actOnProcess(p, "remove")}
+                    >
+                      <X />
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 /** Whose terminals and files: all workers, or one. */
 export function WorkerSelect({
   value,
@@ -286,6 +474,33 @@ export function WorkerSelect({
   )
 }
 
+/** In the folded bar: how many processes of the session in front run, and how many failed. */
+function RunningSummary({ session }: { session: Session | undefined }) {
+  const { t } = useTranslation()
+  const all = [
+    ...useSessionProcesses(session),
+    ...useEnvironmentProcesses(session),
+  ]
+  const running = all.filter((p) => p.status === "running").length
+  const failed = all.filter((p) => p.status === "failed").length
+  return (
+    <span className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground max-sm:hidden">
+      {running > 0 && (
+        <span className="inline-flex items-center gap-1.5">
+          <ProcessDot status="running" />
+          {t("tools.runningCount", { count: running })}
+        </span>
+      )}
+      {failed > 0 && (
+        <span className="inline-flex items-center gap-1.5 text-destructive">
+          <ProcessDot status="failed" />
+          {t("tools.failedCount", { count: failed })}
+        </span>
+      )}
+    </span>
+  )
+}
+
 export function ToolPanel({
   collapsed,
   onCollapsedChange,
@@ -295,18 +510,20 @@ export function ToolPanel({
 }) {
   const { t } = useTranslation()
   const { sessions, panes, focusedPaneId } = useWorkspace()
-  const [tool, setTool] = useState<Tool>("session")
+  const [tool, setTool] = useState<Tool>("terminals")
   const pane = panes.find((p) => p.id === focusedPaneId)
   const front = sessions.find((s) => s.id === pane?.active)
   const [workerId, setWorkerId] = useState(ALL)
-  const own = useSessionProcesses(front)
+  const noSession = (
+    <p className="p-4 text-sm text-muted-foreground">{t("tools.noSession")}</p>
+  )
 
   return (
     <section
       aria-label={t("tools.title")}
-      className="flex h-full min-h-0 flex-col bg-sidebar"
+      className="flex h-full min-h-0 flex-col"
     >
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
+      <div className="flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
         <div
           role="tablist"
           className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
@@ -318,13 +535,15 @@ export function ToolPanel({
               role="tab"
               aria-selected={tool === id && !collapsed}
               onClick={() => {
+                // The open tab once more folds the drawer away, as in an IDE.
+                if (tool === id && !collapsed) return onCollapsedChange(true)
                 setTool(id)
                 onCollapsedChange(false)
               }}
               className={cn(
-                "shrink-0 rounded-md px-2 py-1 text-xs",
+                "shrink-0 rounded px-2 py-0.5 text-xs",
                 tool === id && !collapsed
-                  ? "bg-background font-medium text-foreground shadow-xs"
+                  ? "bg-muted font-medium text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
@@ -332,8 +551,9 @@ export function ToolPanel({
             </button>
           ))}
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {!collapsed && PER_WORKER.includes(tool) && (
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {collapsed && <RunningSummary session={front} />}
+          {!collapsed && tool === "files" && (
             <WorkerSelect value={workerId} onValueChange={setWorkerId} />
           )}
           <Button
@@ -348,23 +568,15 @@ export function ToolPanel({
         </div>
       </div>
       {!collapsed && (
-        <div className="min-h-0 flex-1 bg-background">
-          {tool === "session" &&
-            (front ? (
-              <OfSession session={front} />
-            ) : (
-              <p className="p-4 text-sm text-muted-foreground">
-                {t("tools.noSession")}
-              </p>
-            ))}
+        <div className="min-h-0 flex-1">
           {tool === "terminals" &&
             (front ? (
-              <Terminals processes={own} />
+              <SessionTerminals key={front.id} session={front} />
             ) : (
-              <p className="p-4 text-sm text-muted-foreground">
-                {t("tools.noSession")}
-              </p>
+              noSession
             ))}
+          {tool === "processes" &&
+            (front ? <ProcessList session={front} /> : noSession)}
           {tool === "files" && <Files key={workerId} workerId={workerId} />}
         </div>
       )}

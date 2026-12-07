@@ -4,14 +4,11 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
-  type ReactNode,
 } from "react"
 import {
   CircleCheck,
-  GitBranch,
   LoaderCircle,
   MessageCircleQuestion,
-  Monitor,
   SendHorizontal,
   ShieldAlert,
   Sparkles,
@@ -37,17 +34,18 @@ import { appUrl, localApp } from "./apps"
 import type { Message, Session } from "./model"
 import {
   ActorIcon,
-  ContextMeter,
-  StatusBadge,
   useActorName,
   useClockTime,
 } from "./SessionBits"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
-/*  One session: where it runs, who started it, the conversation, and — when */
-/*  it waits — what it waits for, right above the message box.               */
+/*  One session: the conversation and — when it waits — what it waits for,   */
+/*  right above the message box.                                              */
 /* -------------------------------------------------------------------------- */
+
+/** The conversation's reading width: wide enough for code, narrow enough to read. */
+const COLUMN = "mx-auto w-full max-w-3xl"
 
 function AgentIcon() {
   return (
@@ -232,11 +230,11 @@ function WaitingCard({ session }: { session: Session }) {
 
 function Composer({
   session,
-  workerName,
+  hasWorker,
 }: {
   session: Session
-  /** Null while no worker has taken the session up. */
-  workerName: string | null
+  /** False while no worker has taken the session up. */
+  hasWorker: boolean
 }) {
   const { t } = useTranslation()
   const { send } = useWorkspace()
@@ -294,12 +292,7 @@ function Composer({
         <div className="flex items-center justify-between gap-2 px-2 pb-1.5">
           <AttachButton pending={pending} disabled={busy} />
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            {workerName
-              ? t("workspace.agentOn", {
-                  agent: "Claude Code",
-                  worker: workerName,
-                })
-              : t("workspace.noWorkerYet")}
+            {!hasWorker && t("workspace.noWorkerYet")}
           </span>
           <Button
             type="submit"
@@ -318,17 +311,13 @@ function Composer({
   )
 }
 
-export function SessionView({
-  session,
-  header = true,
-}: {
-  session: Session
-  /** Without its own heading: on a phone the page's bar names the session, and Info has the rest. */
-  header?: boolean
-}) {
+/**
+ * The conversation and the message box, in a column of reading width. Where
+ * and how the session runs is in the inspector (Info on a phone), not here.
+ */
+export function SessionView({ session }: { session: Session }) {
   const { t } = useTranslation()
-  const { projects, checkouts, workers } = useWorkspace()
-  const project = projects.find((p) => p.id === session.projectId)
+  const { checkouts, workers } = useWorkspace()
   const checkout = checkouts.find((c) => c.id === session.checkoutId)
   const worker = workers.find(
     (w) => w.id === (checkout?.workerId ?? session.workerId)
@@ -358,34 +347,6 @@ export function SessionView({
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
-        {header && (
-          <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-2">
-            <h2 className="mr-auto flex min-w-0 items-baseline gap-1.5">
-              <span className="truncate font-semibold">{project?.name}</span>
-              <span className="truncate text-sm text-muted-foreground">
-                / {session.title}
-              </span>
-            </h2>
-            {checkout && (
-              <Chip icon={<GitBranch />} mono>
-                {checkout.branch}
-              </Chip>
-            )}
-            {worker && (
-              <Chip
-                icon={<Monitor />}
-                title={worker.online ? undefined : t("workspace.workerOffline")}
-              >
-                <span className={cn(!worker.online && "text-muted-foreground")}>
-                  {worker.name}
-                </span>
-              </Chip>
-            )}
-            <ContextMeter session={session} />
-            <StatusBadge status={session.status} />
-          </div>
-        )}
-
         <div
           ref={list}
           onScroll={(e) => {
@@ -393,10 +354,10 @@ export function SessionView({
             atBottom.current =
               el.scrollHeight - el.scrollTop - el.clientHeight < 48
           }}
-          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4 max-md:px-3"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 max-md:px-3"
         >
           {messages.data ? (
-            <>
+            <div className={cn(COLUMN, "flex flex-col gap-5")}>
               {messages.data.map((m, i) => (
                 <MessageItem
                   key={m.id}
@@ -406,21 +367,26 @@ export function SessionView({
                 />
               ))}
               {session.status === "running" && <Working />}
-            </>
+            </div>
           ) : (
-            <p className="m-auto text-sm text-muted-foreground">
+            <p className="mt-8 text-center text-sm text-muted-foreground">
               {t(messages.isError ? "common.error" : "common.loading")}
             </p>
           )}
         </div>
 
         {/* Clear of a phone's home indicator. */}
-        <div className="flex shrink-0 flex-col gap-2 p-3 pt-0 pb-[max(--spacing(3),env(safe-area-inset-bottom))]">
+        <div
+          className={cn(
+            COLUMN,
+            "flex shrink-0 flex-col gap-2 p-3 pt-0 pb-[max(--spacing(3),env(safe-area-inset-bottom))]"
+          )}
+        >
           <WaitingCard key={`wait-${session.id}`} session={session} />
           <Composer
             key={`compose-${session.id}`}
             session={session}
-            workerName={worker?.name ?? null}
+            hasWorker={worker !== undefined}
           />
         </div>
       </div>
@@ -434,32 +400,4 @@ function sameAuthor(a: Message | undefined, b: Message) {
     return a.author.client === b.author.client
   if (a.author.kind === "ai" || b.author.kind === "ai") return false
   return a.author.name === b.author.name
-}
-
-function Chip({
-  icon,
-  mono,
-  title,
-  className,
-  children,
-}: {
-  icon: ReactNode
-  mono?: boolean
-  title?: string
-  className?: string
-  children: ReactNode
-}) {
-  return (
-    <span
-      title={title}
-      className={cn(
-        "inline-flex h-6 max-w-48 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
-        mono && "font-mono",
-        className
-      )}
-    >
-      {icon}
-      <span className="truncate">{children}</span>
-    </span>
-  )
 }

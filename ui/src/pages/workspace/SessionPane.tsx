@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { Columns2, Plus, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
@@ -13,10 +14,18 @@ import { MAX_PANES, useWorkspace, type Pane } from "./WorkspaceProvider"
 /*  stand side by side; the focused one is where the sidebar opens sessions. */
 /* -------------------------------------------------------------------------- */
 
-export function SessionPane({ pane }: { pane: Pane }) {
+export function SessionPane({
+  pane,
+  trailing,
+}: {
+  pane: Pane
+  /** At the tab bar's right end, after its own buttons. */
+  trailing?: ReactNode
+}) {
   const { t } = useTranslation()
   const {
     sessions,
+    projects,
     panes,
     focusedPaneId,
     focusPane,
@@ -26,6 +35,8 @@ export function SessionPane({ pane }: { pane: Pane }) {
   } = useWorkspace()
   const focused = pane.id === focusedPaneId && panes.length > 1
   const active = sessions.find((s) => s.id === pane.active)
+  const projectName = (projectId: string) =>
+    projects.find((p) => p.id === projectId)?.name ?? ""
   const canSplit = panes.length < MAX_PANES && pane.tabs.length > 1 && active
 
   return (
@@ -34,7 +45,7 @@ export function SessionPane({ pane }: { pane: Pane }) {
       className="flex h-full min-w-0 flex-col"
       onMouseDownCapture={() => focusPane(pane.id)}
     >
-      <div className="flex h-9 shrink-0 items-stretch border-b">
+      <div className="flex h-9 shrink-0 items-stretch border-b bg-sidebar/50">
         <div
           role="tablist"
           className="flex min-w-0 flex-1 items-stretch overflow-x-auto"
@@ -46,10 +57,14 @@ export function SessionPane({ pane }: { pane: Pane }) {
             return (
               <div
                 key={id}
+                title={`${projectName(session.projectId)} · ${session.title}`}
                 className={cn(
-                  "group/tab flex shrink-0 items-center border-b-2 border-transparent text-xs",
+                  "group/tab relative -mb-px flex shrink-0 items-center border-r text-xs",
+                  // The tab in front sits on the session: no rule between them.
+                  selected && "bg-background",
                   selected &&
-                    (focused ? "border-primary" : "border-foreground/30")
+                    focused &&
+                    "before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary"
                 )}
               >
                 <button
@@ -105,6 +120,7 @@ export function SessionPane({ pane }: { pane: Pane }) {
             <Columns2 />
           </Button>
         )}
+        {trailing && <div className="my-auto mr-1 shrink-0">{trailing}</div>}
       </div>
 
       {active ? (
