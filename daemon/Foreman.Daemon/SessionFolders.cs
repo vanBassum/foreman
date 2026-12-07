@@ -117,6 +117,24 @@ public sealed class SessionFolders(DaemonOptions options, ILogger<SessionFolders
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="work"/> on the repository's clone, fetched first, while no
+    /// session or environment uses the clone. Gets the clone's path.
+    /// </summary>
+    public async Task<T> InClone<T>(Repository repository, Func<string, Task<T>> work, CancellationToken ct)
+    {
+        var gate = _locks.GetOrAdd(repository.Id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await work(await Clone(repository, ct));
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>The commit a folder of the environment has checked out; null when it has none.</summary>
     public static async Task<string?> CurrentCommit(string target, CancellationToken ct)
     {
