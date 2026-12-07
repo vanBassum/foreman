@@ -7,7 +7,7 @@ namespace Foreman.Daemon;
 /// to Claude Code, pass on what it says and does, and report the turn over.
 /// </summary>
 public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, SessionAttachments attachments,
-    AgentToolServer tools, UsageMonitor usage, ILogger<SessionRunner> logger)
+    AgentToolServer tools, FlashLoreAccess flashLore, UsageMonitor usage, ILogger<SessionRunner> logger)
 {
     private const int ErrorTailLength = 2000;
 
@@ -73,9 +73,10 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         // Wins over the effortLevel of the machine's Claude Code settings.
         if (!string.IsNullOrWhiteSpace(job.Effort)) arguments.AddRange(["--effort", job.Effort]);
         if (job.AgentSessionId is { } resume) arguments.AddRange(["--resume", resume]);
-        // The session's long-running processes, through the daemon's own MCP server.
-        using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder));
-        arguments.AddRange(["--mcp-config", turnTools.ConfigPath]);
+        // The session's long-running processes, through the daemon's own MCP server, and FlashLore read only.
+        var flashLoreGrant = await flashLore.ReadOnly(ct);
+        using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder), flashLoreGrant);
+        arguments.AddRange(McpArguments(turnTools.ConfigPath, flashLoreGrant));
 
         logger.LogInformation("Session {Session}: Claude Code in {Folder}", job.SessionId, folder);
         var startInfo = Processes.StartInfo(options.Claude.Command, arguments, folder);
@@ -114,6 +115,19 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 : $"Claude Code stopped with exit code {process.ExitCode}.";
         }
         return (failed, error, transcript);
+    }
+
+    /// <summary>
+    /// Only the servers of the turn's own configuration: the machine's Claude Code settings may hold
+    /// others, such as FlashLore with a token that writes. FlashLore's tools that may write are left out
+    /// besides; FlashLore itself refuses them to a read-only token anyway.
+    /// </summary>
+    internal static IReadOnlyList<string> McpArguments(string configPath, FlashLoreGrant? flashLore)
+    {
+        var arguments = new List<string> { "--strict-mcp-config", "--mcp-config", configPath };
+        if (flashLore is { WriteTools.Count: > 0 })
+            arguments.AddRange(["--disallowedTools", string.Join(',', flashLore.WriteTools.Select(t => $"mcp__{FlashLoreAccess.ServerName}__{t}"))]);
+        return arguments;
     }
 
     internal const string AutoCompactWindowVariable = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
