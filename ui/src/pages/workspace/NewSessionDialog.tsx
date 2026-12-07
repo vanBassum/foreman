@@ -36,8 +36,10 @@ import { pastedFiles, usePendingAttachments } from "./attachments"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /**
- * Starts a session. The worker may be chosen; left open, the session waits
- * for whichever worker takes it up. It works in all the project's repositories.
+ * Starts a session when its project is still to choose. With the project
+ * known, a new session opens as an empty chat instead (DraftView).
+ * The worker may be chosen; left open, the session waits for whichever
+ * worker takes it up. It works in all the project's repositories.
  */
 export function NewSessionDialog() {
   const { newSessionFor, newSessionGoal, closeNewSession } = useWorkspace()
@@ -58,10 +60,96 @@ export function NewSessionDialog() {
 }
 
 /** No worker chosen: the session waits for whichever worker takes it up. */
-const ANY = "any"
+export const ANY_WORKER = "any"
 
 /** No goal chosen. */
-const NONE = "none"
+export const NO_GOAL = "none"
+
+/** The user's own workers, and those lent to the project. */
+function useUsableWorkers(projectId: string) {
+  const { projects, workers } = useWorkspace()
+  const lent = projects.find((p) => p.id === projectId)?.lentWorkers ?? []
+  return workers.filter((w) => w.mine || lent.includes(w.id))
+}
+
+/** The goals of the project still to reach, and the one chosen. */
+function useOpenGoals(projectId: string, chosen: string) {
+  const { goals } = useWorkspace()
+  return goals.filter(
+    (g) =>
+      g.projectId === projectId &&
+      (g.id === chosen || (g.status !== "done" && g.status !== "cancelled"))
+  )
+}
+
+/** The worker to run a new session on; nothing when the user has none. */
+export function WorkerChoice({
+  projectId,
+  value,
+  onValueChange,
+  className,
+}: {
+  projectId: string
+  value: string
+  onValueChange: (workerId: string) => void
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const usable = useUsableWorkers(projectId)
+  if (usable.length === 0) return null
+  return (
+    <Select value={value} onValueChange={onValueChange}>
+      <SelectTrigger className={className} aria-label={t("newSession.worker")}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={ANY_WORKER}>{t("newSession.anyWorker")}</SelectItem>
+        {usable.map((w) => {
+          const name = w.mine
+            ? w.name
+            : t("newSession.lent", { name: w.name, owner: w.owner })
+          return (
+            <SelectItem key={w.id} value={w.id}>
+              {w.online ? name : t("newSession.offline", { name })}
+            </SelectItem>
+          )
+        })}
+      </SelectContent>
+    </Select>
+  )
+}
+
+/** The goal a new session works towards; nothing when the project has none open. */
+export function GoalChoice({
+  projectId,
+  value,
+  onValueChange,
+  className,
+}: {
+  projectId: string
+  value: string
+  onValueChange: (goalId: string) => void
+  className?: string
+}) {
+  const { t } = useTranslation()
+  const goals = useOpenGoals(projectId, value)
+  if (goals.length === 0) return null
+  return (
+    <Select value={value} onValueChange={onValueChange}>
+      <SelectTrigger className={className} aria-label={t("newSession.goal")}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={NO_GOAL}>{t("newSession.noGoal")}</SelectItem>
+        {goals.map((g) => (
+          <SelectItem key={g.id} value={g.id}>
+            {g.title}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
 
 function NewSessionForm({
   initialProjectId,
@@ -71,24 +159,16 @@ function NewSessionForm({
   initialGoalId: string | null
 }) {
   const { t } = useTranslation()
-  const { projects, workers, goals, createSession, closeNewSession } =
-    useWorkspace()
+  const { projects, createSession, closeNewSession } = useWorkspace()
   const [projectId, setProjectId] = useState(initialProjectId)
-  const [workerId, setWorkerId] = useState(ANY)
-  const [goalId, setGoalId] = useState(initialGoalId ?? NONE)
-  // Goals still to reach, and the one asked for.
-  const projectGoals = goals.filter(
-    (g) =>
-      g.projectId === projectId &&
-      (g.id === goalId || (g.status !== "done" && g.status !== "cancelled"))
-  )
+  const [workerId, setWorkerId] = useState(ANY_WORKER)
+  const [goalId, setGoalId] = useState(initialGoalId ?? NO_GOAL)
+  const hasWorkers = useUsableWorkers(projectId).length > 0
+  const hasGoals = useOpenGoals(projectId, goalId).length > 0
   const [title, setTitle] = useState("")
   const [message, setMessage] = useState("")
   const [busy, setBusy] = useState(false)
 
-  // The user's own workers, and those lent to the chosen project.
-  const lent = projects.find((p) => p.id === projectId)?.lentWorkers ?? []
-  const usable = workers.filter((w) => w.mine || lent.includes(w.id))
   const pending = usePendingAttachments(projectId || null)
   const addFiles = useAddFiles(pending)
   // A message, files or both; files only once all of them are uploaded.
@@ -109,10 +189,10 @@ function NewSessionForm({
           try {
             await createSession({
               projectId,
-              workerId: workerId === ANY ? null : workerId,
+              workerId: workerId === ANY_WORKER ? null : workerId,
               title: title.trim(),
               message: message.trim(),
-              goalId: goalId === NONE ? null : goalId,
+              goalId: goalId === NO_GOAL ? null : goalId,
               attachmentIds: pending.ids,
             })
             pending.clear(true)
@@ -135,8 +215,8 @@ function NewSessionForm({
               value={projectId}
               onValueChange={(id) => {
                 setProjectId(id)
-                setWorkerId(ANY)
-                setGoalId(NONE)
+                setWorkerId(ANY_WORKER)
+                setGoalId(NO_GOAL)
               }}
             >
               <SelectTrigger className="w-full">
@@ -152,50 +232,29 @@ function NewSessionForm({
             </Select>
           </Field>
 
-          {usable.length === 0 ? (
-            <FieldDescription>{t("newSession.noWorkers")}</FieldDescription>
-          ) : (
+          {hasWorkers ? (
             <Field>
               <FieldLabel>{t("newSession.worker")}</FieldLabel>
-              <Select value={workerId} onValueChange={setWorkerId}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ANY}>
-                    {t("newSession.anyWorker")}
-                  </SelectItem>
-                  {usable.map((w) => {
-                    const name = w.mine
-                      ? w.name
-                      : t("newSession.lent", { name: w.name, owner: w.owner })
-                    return (
-                      <SelectItem key={w.id} value={w.id}>
-                        {w.online ? name : t("newSession.offline", { name })}
-                      </SelectItem>
-                    )
-                  })}
-                </SelectContent>
-              </Select>
+              <WorkerChoice
+                projectId={projectId}
+                value={workerId}
+                onValueChange={setWorkerId}
+                className="w-full"
+              />
             </Field>
+          ) : (
+            <FieldDescription>{t("newSession.noWorkers")}</FieldDescription>
           )}
 
-          {projectGoals.length > 0 && (
+          {hasGoals && (
             <Field>
               <FieldLabel>{t("newSession.goal")}</FieldLabel>
-              <Select value={goalId} onValueChange={setGoalId}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NONE}>{t("newSession.noGoal")}</SelectItem>
-                  {projectGoals.map((g) => (
-                    <SelectItem key={g.id} value={g.id}>
-                      {g.title}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <GoalChoice
+                projectId={projectId}
+                value={goalId}
+                onValueChange={setGoalId}
+                className="w-full"
+              />
             </Field>
           )}
 

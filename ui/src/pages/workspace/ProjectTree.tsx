@@ -206,6 +206,11 @@ export function ProjectTree() {
     setOpenMobile(false)
     startNewProject()
   }
+  // Likewise the new session's chat, or the dialog to choose its project.
+  const newSession = (projectId?: string) => {
+    setOpenMobile(false)
+    startNewSession(projectId)
+  }
 
   return (
     <>
@@ -232,7 +237,7 @@ export function ProjectTree() {
         <SidebarGroupLabel>{t("rail.projects")}</SidebarGroupLabel>
         <SidebarGroupAction
           title={t("workspace.newSession")}
-          onClick={() => startNewSession()}
+          onClick={() => newSession()}
         >
           <Plus />
           <span className="sr-only">{t("workspace.newSession")}</span>
@@ -315,7 +320,7 @@ export function ProjectTree() {
                       title={t("workspace.newSessionIn", {
                         project: project.name,
                       })}
-                      onClick={() => startNewSession(project.id)}
+                      onClick={() => newSession(project.id)}
                     >
                       <Plus />
                     </SidebarMenuAction>

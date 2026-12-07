@@ -18,7 +18,7 @@ import type { TranslationKey } from "@/i18n"
 
 import type { Session } from "./model"
 import { StatusBadge, StatusDot } from "./SessionBits"
-import { SessionView } from "./SessionView"
+import { DraftView, SessionView } from "./SessionView"
 import {
   ALL,
   Files,
@@ -27,7 +27,7 @@ import {
   useSessionProcesses,
   WorkerSelect,
 } from "./ToolPanel"
-import { useWorkspace } from "./WorkspaceProvider"
+import { useWorkspace, type Draft } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
 /*  The workspace on a phone: no panes side by side and no panel below, but  */
@@ -49,16 +49,25 @@ const TABS: { id: Tab; label: TranslationKey }[] = [
 const PANEL =
   "absolute inset-0 flex flex-col bg-background text-base/normal data-[state=inactive]:invisible"
 
+function isSession(tab: Session | Draft): tab is Session {
+  return "status" in tab
+}
+
 /** The session's project and title, and the open sessions to switch to. */
-function SessionSwitcher({ active }: { active: Session | undefined }) {
+function SessionSwitcher({ active }: { active: Session | Draft | undefined }) {
   const { t } = useTranslation()
-  const { panes, sessions, projects, openSession, startNewSession } =
+  const { panes, sessions, drafts, projects, openSession, startNewSession } =
     useWorkspace()
   const open = [...new Set(panes.flatMap((p) => p.tabs))]
-    .map((id) => sessions.find((s) => s.id === id))
+    .map(
+      (id) =>
+        sessions.find((s) => s.id === id) ?? drafts.find((d) => d.id === id)
+    )
     .filter((s) => s !== undefined)
-  const projectName = (s: Session) =>
+  const projectName = (s: Session | Draft) =>
     projects.find((p) => p.id === s.projectId)?.name
+  const title = (s: Session | Draft) =>
+    isSession(s) ? s.title : t("newSession.title")
 
   return (
     <DropdownMenu>
@@ -70,7 +79,7 @@ function SessionSwitcher({ active }: { active: Session | undefined }) {
                 {projectName(active)}
               </span>
               <span className="truncate text-sm font-medium">
-                {active.title}
+                {title(active)}
               </span>
             </>
           ) : (
@@ -91,9 +100,9 @@ function SessionSwitcher({ active }: { active: Session | undefined }) {
             >
               {open.map((s) => (
                 <DropdownMenuRadioItem key={s.id} value={s.id} className="py-2">
-                  <StatusDot status={s.status} />
+                  {isSession(s) ? <StatusDot status={s.status} /> : <Plus />}
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm">{s.title}</span>
+                    <span className="truncate text-sm">{title(s)}</span>
                     <span className="truncate text-muted-foreground">
                       {projectName(s)}
                     </span>
@@ -142,10 +151,11 @@ function PerWorker() {
 
 export function MobileWorkspace() {
   const { t } = useTranslation()
-  const { sessions, panes, focusedPaneId } = useWorkspace()
+  const { sessions, drafts, panes, focusedPaneId } = useWorkspace()
   const [tab, setTab] = useState<Tab>("chat")
   const pane = panes.find((p) => p.id === focusedPaneId)
   const active = sessions.find((s) => s.id === pane?.active)
+  const activeDraft = drafts.find((d) => d.id === pane?.active)
   const none = (
     <p className="m-auto max-w-xs p-6 text-center text-sm text-muted-foreground">
       {t("workspace.noSessionOpenMobile")}
@@ -156,7 +166,7 @@ export function MobileWorkspace() {
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center gap-1 border-b px-1.5 pt-[env(safe-area-inset-top)]">
         <SidebarTrigger aria-label={t("rail.menu")} className="size-9" />
-        <SessionSwitcher active={active} />
+        <SessionSwitcher active={active ?? activeDraft} />
         {active && <StatusBadge status={active.status} />}
       </header>
 
@@ -178,7 +188,17 @@ export function MobileWorkspace() {
 
         <div className="relative min-h-0 flex-1">
           <TabsContent value="chat" forceMount className={PANEL}>
-            {active ? <SessionView session={active} header={false} /> : none}
+            {active ? (
+              <SessionView session={active} header={false} />
+            ) : activeDraft ? (
+              <DraftView
+                key={activeDraft.id}
+                draft={activeDraft}
+                header={false}
+              />
+            ) : (
+              none
+            )}
           </TabsContent>
           <TabsContent value="terminal" className={PANEL}>
             {active ? <OwnTerminals session={active} /> : none}

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 import { StatusDot } from "./SessionBits"
-import { SessionView } from "./SessionView"
+import { DraftView, SessionView } from "./SessionView"
 import { MAX_PANES, useWorkspace, type Pane } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
@@ -17,6 +17,7 @@ export function SessionPane({ pane }: { pane: Pane }) {
   const { t } = useTranslation()
   const {
     sessions,
+    drafts,
     panes,
     focusedPaneId,
     focusPane,
@@ -26,11 +27,13 @@ export function SessionPane({ pane }: { pane: Pane }) {
   } = useWorkspace()
   const focused = pane.id === focusedPaneId && panes.length > 1
   const active = sessions.find((s) => s.id === pane.active)
+  const activeDraft = drafts.find((d) => d.id === pane.active)
   const canSplit = panes.length < MAX_PANES && pane.tabs.length > 1 && active
+  const draftTitle = t("newSession.title")
 
   return (
     <section
-      aria-label={active?.title}
+      aria-label={active?.title ?? (activeDraft && draftTitle)}
       className="flex h-full min-w-0 flex-col"
       onMouseDownCapture={() => focusPane(pane.id)}
     >
@@ -41,7 +44,9 @@ export function SessionPane({ pane }: { pane: Pane }) {
         >
           {pane.tabs.map((id) => {
             const session = sessions.find((s) => s.id === id)
-            if (!session) return null
+            const isDraft = drafts.some((d) => d.id === id)
+            if (!session && !isDraft) return null
+            const title = session?.title ?? draftTitle
             const selected = id === pane.active
             return (
               <div
@@ -64,12 +69,16 @@ export function SessionPane({ pane }: { pane: Pane }) {
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  <StatusDot status={session.status} />
-                  <span className="max-w-40 truncate">{session.title}</span>
+                  {session ? (
+                    <StatusDot status={session.status} />
+                  ) : (
+                    <Plus className="size-3" />
+                  )}
+                  <span className="max-w-40 truncate">{title}</span>
                 </button>
                 <button
                   type="button"
-                  aria-label={t("workspace.closeTab", { title: session.title })}
+                  aria-label={t("workspace.closeTab", { title })}
                   onClick={() => closeTab(pane.id, id)}
                   className={cn(
                     "mr-1 rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -88,7 +97,9 @@ export function SessionPane({ pane }: { pane: Pane }) {
             className="my-auto ml-1 shrink-0"
             aria-label={t("workspace.newSession")}
             title={t("workspace.newSession")}
-            onClick={() => startNewSession(active?.projectId)}
+            onClick={() =>
+              startNewSession(active?.projectId ?? activeDraft?.projectId)
+            }
           >
             <Plus />
           </Button>
@@ -109,6 +120,8 @@ export function SessionPane({ pane }: { pane: Pane }) {
 
       {active ? (
         <SessionView session={active} />
+      ) : activeDraft ? (
+        <DraftView key={activeDraft.id} draft={activeDraft} />
       ) : (
         <p className="m-auto max-w-xs p-6 text-center text-sm text-muted-foreground">
           {t("workspace.noSessionOpen")}

@@ -42,7 +42,13 @@ import {
   useActorName,
   useClockTime,
 } from "./SessionBits"
-import { useWorkspace } from "./WorkspaceProvider"
+import {
+  ANY_WORKER,
+  GoalChoice,
+  NO_GOAL,
+  WorkerChoice,
+} from "./NewSessionDialog"
+import { useWorkspace, type Draft } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
 /*  One session: where it runs, who started it, the conversation, and — when */
@@ -231,18 +237,23 @@ function WaitingCard({ session }: { session: Session }) {
 }
 
 function Composer({
-  session,
-  workerName,
+  projectId,
+  onSend,
+  footer,
+  autoFocus,
 }: {
-  session: Session
-  /** Null while no worker has taken the session up. */
-  workerName: string | null
+  /** Where attached files are uploaded to. */
+  projectId: string
+  /** Rejects (after a toast) when the message did not go. */
+  onSend: (text: string, attachmentIds: string[]) => Promise<void>
+  /** Beside the attach button: who answers. */
+  footer: ReactNode
+  autoFocus?: boolean
 }) {
   const { t } = useTranslation()
-  const { send } = useWorkspace()
   const [text, setText] = useState("")
   const [busy, setBusy] = useState(false)
-  const pending = usePendingAttachments(session.projectId)
+  const pending = usePendingAttachments(projectId)
   const addFiles = useAddFiles(pending)
   // Text, files or both; files only once all of them are uploaded.
   const ready =
@@ -253,7 +264,7 @@ function Composer({
     if (!ready) return
     setBusy(true)
     try {
-      await send(session.id, text.trim(), pending.ids)
+      await onSend(text.trim(), pending.ids)
       setText("")
       pending.clear(true)
     } catch {
@@ -288,18 +299,14 @@ function Composer({
             addFiles(files)
           }}
           rows={2}
+          autoFocus={autoFocus}
           placeholder={t("workspace.messagePlaceholder")}
           className="min-h-0 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
         />
         <div className="flex items-center justify-between gap-2 px-2 pb-1.5">
           <AttachButton pending={pending} disabled={busy} />
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            {workerName
-              ? t("workspace.agentOn", {
-                  agent: "Claude Code",
-                  worker: workerName,
-                })
-              : t("workspace.noWorkerYet")}
+            {footer}
           </span>
           <Button
             type="submit"
@@ -327,7 +334,7 @@ export function SessionView({
   header?: boolean
 }) {
   const { t } = useTranslation()
-  const { projects, checkouts, workers } = useWorkspace()
+  const { projects, checkouts, workers, send } = useWorkspace()
   const project = projects.find((p) => p.id === session.projectId)
   const checkout = checkouts.find((c) => c.id === session.checkoutId)
   const worker = workers.find(
@@ -419,10 +426,93 @@ export function SessionView({
           <WaitingCard key={`wait-${session.id}`} session={session} />
           <Composer
             key={`compose-${session.id}`}
-            session={session}
-            workerName={worker?.name ?? null}
+            projectId={session.projectId}
+            onSend={(text, attachmentIds) =>
+              send(session.id, text, attachmentIds)
+            }
+            footer={
+              worker
+                ? t("workspace.agentOn", {
+                    agent: "Claude Code",
+                    worker: worker.name,
+                  })
+                : t("workspace.noWorkerYet")
+            }
           />
         </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A new session before its first message: an empty chat to type that
+ * message in. Sending it starts the session, which then takes this tab.
+ */
+export function DraftView({
+  draft,
+  header = true,
+}: {
+  draft: Draft
+  header?: boolean
+}) {
+  const { t } = useTranslation()
+  const { projects, createSession } = useWorkspace()
+  const project = projects.find((p) => p.id === draft.projectId)
+  const [workerId, setWorkerId] = useState(ANY_WORKER)
+  const [goalId, setGoalId] = useState(draft.goalId ?? NO_GOAL)
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {header && (
+        <div className="flex min-h-11 shrink-0 items-center border-b px-4 py-2">
+          <h2 className="flex min-w-0 items-baseline gap-1.5">
+            <span className="truncate font-semibold">{project?.name}</span>
+            <span className="truncate text-sm text-muted-foreground">
+              / {t("newSession.title")}
+            </span>
+          </h2>
+        </div>
+      )}
+
+      <p className="m-auto max-w-xs p-6 text-center text-sm text-muted-foreground">
+        {t("newSession.messagePlaceholder")}
+      </p>
+
+      <div className="flex shrink-0 flex-col gap-2 p-3 pt-0 pb-[max(--spacing(3),env(safe-area-inset-bottom))]">
+        <div className="flex flex-wrap gap-2">
+          <WorkerChoice
+            projectId={draft.projectId}
+            value={workerId}
+            onValueChange={setWorkerId}
+            className="max-w-56"
+          />
+          <GoalChoice
+            projectId={draft.projectId}
+            value={goalId}
+            onValueChange={setGoalId}
+            className="max-w-56"
+          />
+        </div>
+        <Composer
+          key={`compose-${draft.id}`}
+          projectId={draft.projectId}
+          autoFocus
+          onSend={(text, attachmentIds) =>
+            createSession(
+              {
+                projectId: draft.projectId,
+                workerId: workerId === ANY_WORKER ? null : workerId,
+                title: "",
+                message: text,
+                goalId: goalId === NO_GOAL ? null : goalId,
+                attachmentIds,
+              },
+              draft.id
+            )
+          }
+          footer={t("newSession.firstMessageStarts")}
+        />
       </div>
     </div>
   )
