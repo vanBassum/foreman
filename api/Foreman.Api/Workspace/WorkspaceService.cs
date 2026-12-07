@@ -853,9 +853,13 @@ public sealed partial class WorkspaceService(
         if (acting.Kind != ActorKind.Ai) throw WorkspaceException.OrchestratorOnly();
         var session = await FindSession(acting, sessionId, ct);
         if (session.Status == AgentSessionStatus.Completed) throw WorkspaceException.Conflict("already_completed");
-        await ChangeStatus(session, from: AgentSessionStatus.Idle, to: AgentSessionStatus.Completed, "not_idle", ct);
-        audit.Add(AuditTypes.SessionCompleted, acting.UserId, detail: $"session={session.Id} client={acting.Client}");
-        await db.SaveChangesAsync(ct);
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await ChangeStatus(session, from: AgentSessionStatus.Idle, to: AgentSessionStatus.Completed, "not_idle", ct);
+            audit.Add(AuditTypes.SessionCompleted, acting.UserId, detail: $"session={session.Id} client={acting.Client}");
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+        }
         return await GetSession(acting, session.Id, ct);
     }
 
@@ -864,9 +868,13 @@ public sealed partial class WorkspaceService(
     {
         if (acting.Kind != ActorKind.Ai) throw WorkspaceException.OrchestratorOnly();
         var session = await FindSession(acting, sessionId, ct);
-        await ChangeStatus(session, from: AgentSessionStatus.Completed, to: AgentSessionStatus.Idle, "not_completed", ct);
-        audit.Add(AuditTypes.SessionReopened, acting.UserId, detail: $"session={session.Id} client={acting.Client}");
-        await db.SaveChangesAsync(ct);
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await ChangeStatus(session, from: AgentSessionStatus.Completed, to: AgentSessionStatus.Idle, "not_completed", ct);
+            audit.Add(AuditTypes.SessionReopened, acting.UserId, detail: $"session={session.Id} client={acting.Client}");
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+        }
         return await GetSession(acting, session.Id, ct);
     }
 
@@ -898,11 +906,21 @@ public sealed partial class WorkspaceService(
         var message = NewMessage(acting, ValidMessage(text, attachments.Count > 0), Now);
         message.SessionId = session.Id;
         Attach(attachments, session.Id, message);
+
+        // Conditional, and committed with the message: a session completed since it was read above
+        // (complete_session at this moment) refuses the message, instead of being queued again from under it.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var accepted = await db.AgentSessions
+            .Where(s => s.Id == session.Id && s.Status != AgentSessionStatus.Completed)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(s => s.Status, s => s.Status == AgentSessionStatus.Idle || s.Status == AgentSessionStatus.Failed
+                    ? AgentSessionStatus.Queued
+                    : s.Status)
+                .SetProperty(s => s.UpdatedAt, message.CreatedAt), ct);
+        if (accepted == 0) throw WorkspaceException.Conflict("session_completed");
         db.SessionMessages.Add(message);
-        if (session.Status is AgentSessionStatus.Idle or AgentSessionStatus.Failed)
-            session.Status = AgentSessionStatus.Queued;
-        session.UpdatedAt = message.CreatedAt;
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         return ToDto(message, await UserNames([acting.UserId], ct), attachments.Count > 0 ? attachments.Select(Attachments.ToDto).ToList() : null);
     }
 
