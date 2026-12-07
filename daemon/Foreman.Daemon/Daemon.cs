@@ -16,6 +16,7 @@ public sealed class Daemon(
     AppTunnel tunnel,
     DevProcesses processes,
     EnvironmentRunner environments,
+    SessionIntegrator integrations,
     Updater updater,
     UsageMonitor usage,
     ILogger<Daemon> logger) : BackgroundService
@@ -81,6 +82,7 @@ public sealed class Daemon(
                     processes.Apply(command);
                 }
                 environments.Sync(poll.Environments, ct);
+                integrations.Sync(poll.Integrations, ct);
                 if (name != poll.WorkerName)
                 {
                     logger.LogInformation("Working as {Worker} for {Api}, in {WorkDirectory} (version {Version})",
@@ -96,11 +98,12 @@ public sealed class Daemon(
                 }
                 backoff = options.PollInterval;
 
-                // Idle: no turn runs, no session's own process runs and no environment is switching, so an update
-                // interrupts nothing. The environments' processes start again after it, as they were.
+                // Idle: no turn runs, no session's own process runs, no environment is switching and nothing is being
+                // integrated, so an update interrupts nothing. The environments' processes start again after it, as they were.
                 var idle = _running.Values.All(t => t.IsCompleted)
                     && processes.List().All(p => p.SessionId is null || p.Status != DevProcessStatus.Running)
-                    && !environments.Busy;
+                    && !environments.Busy
+                    && !integrations.Busy;
                 await updater.Tick(idle, ct);
                 if (updater.Restarting) break;
             }

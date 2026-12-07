@@ -191,6 +191,15 @@ function SessionBlock({ session }: { session: Session }) {
           <span className="text-muted-foreground">—</span>
         )}
       </Row>
+      {session.integration && (
+        <Row label={t("details.integration")}>
+          <span className="truncate">
+            {t(`details.integrationState.${session.integration.state}`, {
+              target: session.integration.target,
+            })}
+          </span>
+        </Row>
+      )}
       {session.model ? (
         <Row label={t("details.model")}>
           <span

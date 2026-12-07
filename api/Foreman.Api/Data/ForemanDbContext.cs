@@ -30,6 +30,7 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<AttachmentContent> AttachmentContents => Set<AttachmentContent>();
     public DbSet<ProjectEnvironment> ProjectEnvironments => Set<ProjectEnvironment>();
     public DbSet<EnvironmentProcess> EnvironmentProcesses => Set<EnvironmentProcess>();
+    public DbSet<SessionIntegration> SessionIntegrations => Set<SessionIntegration>();
 
     /// <summary>ASP.NET Core Data Protection keys (encrypt the session cookie). Shared by every API instance.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -153,6 +154,22 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             e.Property(p => p.Command).HasMaxLength(EnvironmentProcess.CommandMaxLength);
             e.Property(p => p.Directory).HasMaxLength(EnvironmentProcess.DirectoryMaxLength);
             e.HasIndex(p => p.ProjectId);
+        });
+
+        b.Entity<SessionIntegration>(e =>
+        {
+            e.Property(i => i.Target).HasMaxLength(SessionIntegration.TargetMaxLength);
+            e.Property(i => i.State).HasConversion<string>().HasMaxLength(16);
+            e.Property(i => i.RequestedByClient).HasMaxLength(McpClient.NameMaxLength);
+            e.Property(i => i.Error).HasMaxLength(SessionIntegration.ErrorMaxLength);
+            e.HasIndex(i => i.SessionId);
+            // One pending integration per session, also when two are asked for at once.
+            e.HasIndex(i => i.SessionId, "IX_SessionIntegrations_Pending").IsUnique().HasFilter("\"State\" = 'Pending'");
+            e.HasIndex(i => new { i.WorkerId, i.State });
+            e.HasOne<AgentSession>().WithMany().HasForeignKey(i => i.SessionId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Worker>().WithMany().HasForeignKey(i => i.WorkerId).OnDelete(DeleteBehavior.Cascade);
+            // Users are blocked, never deleted.
+            e.HasOne<User>().WithMany().HasForeignKey(i => i.RequestedByUserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         b.Entity<WorkerPairing>(e =>

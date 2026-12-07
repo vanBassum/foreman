@@ -428,3 +428,70 @@ public sealed class AttachmentContent
     public Guid AttachmentId { get; set; }
     public required byte[] Data { get; set; }
 }
+
+public enum IntegrationState
+{
+    /// <summary>The session's worker has yet to carry it out.</summary>
+    Pending,
+    /// <summary>Every repository is on the target: merged and pushed, or there already.</summary>
+    Integrated,
+    /// <summary>A merge conflicts; nothing was pushed anywhere.</summary>
+    Conflict,
+    Failed,
+}
+
+public enum IntegrationRepositoryState
+{
+    /// <summary>Merged into the target, and pushed.</summary>
+    Merged,
+    /// <summary>The target has all of the session's commits already: nothing to merge.</summary>
+    UpToDate,
+    /// <summary>The merge conflicts in these files; nothing was merged.</summary>
+    Conflict,
+    /// <summary>The session's folder has changes nobody committed; nothing was merged.</summary>
+    Uncommitted,
+    /// <summary>Merges cleanly, but was not pushed: another repository could not be integrated.</summary>
+    HeldBack,
+    /// <summary>Origin refused the push (the target moved meanwhile, or it is protected). Nothing was overwritten.</summary>
+    Rejected,
+    Failed,
+}
+
+/// <summary>
+/// An orchestrator's request to merge a session's branch into a target branch,
+/// in every repository of the project, and push the merges, never forced. The
+/// session's worker carries it out, in the clones its folder comes from; the
+/// session's own branch and folder stay as they are. Apart from the session's
+/// status: a session can be completed and not integrated, or the other way round.
+/// </summary>
+public sealed class SessionIntegration
+{
+    public const int TargetMaxLength = 250;
+    public const int ErrorMaxLength = 500;
+
+    public Guid Id { get; set; }
+    public Guid SessionId { get; set; }
+
+    /// <summary>The worker the session's folder is on: the one that carries it out.</summary>
+    public Guid WorkerId { get; set; }
+
+    public required string Target { get; set; }
+    public IntegrationState State { get; set; }
+
+    /// <summary>On a conflict, ask the session's agent to resolve it in its own branch. Its resolution is integrated only when asked again.</summary>
+    public bool AskAgentOnConflict { get; set; }
+
+    /// <summary>The agent was asked to resolve the conflict.</summary>
+    public bool AgentAsked { get; set; }
+
+    public Guid RequestedByUserId { get; set; }
+    public required string RequestedByClient { get; set; }
+    public DateTime RequestedAt { get; set; }
+    public DateTime? FinishedAt { get; set; }
+
+    /// <summary>How it went per repository, as JSON (<see cref="Workspace.IntegrationRepositoryDto"/>); null while pending.</summary>
+    public string? Repositories { get; set; }
+
+    /// <summary>Why it failed as a whole, apart from any repository: the worker never carried it out.</summary>
+    public string? Error { get; set; }
+}

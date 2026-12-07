@@ -117,6 +117,11 @@ public sealed class ForemanTools(
         "Idle is not done: an idle session only waits for more work. A session's agent may report it done (doneReported, and a \"Reported done: …\" message), " +
         "but only you decide: complete_session marks an idle session completed, after checking its work; reopen_session takes it back to idle. " +
         "A completed session takes no messages until it is reopened. " +
+        "Integrating is apart from completing: integrate_session merges an idle or completed session's branch into a branch you name, " +
+        "in every repository of the project, and pushes the merges, never forced; nothing is pushed unless every repository merges cleanly. " +
+        "The session's worker carries it out: get_integration (or a session's integration) says how it went, per repository. " +
+        "On a conflict nothing changes anywhere; with askAgentOnConflict the session's agent is asked to resolve it in its own branch, " +
+        "and you check its resolution and call integrate_session again: it is never integrated by itself. " +
         "A project has goals (list_goals, create_goal, update_goal): what it means to reach, with a status you set " +
         "(open, inProgress, done, cancelled); a session can work towards one goal (start_session with goalId, link_session_to_goal), " +
         "and a goal shows how many of its sessions are queued, running, waiting, idle, failed or completed. " +
@@ -651,6 +656,28 @@ public sealed class ForemanTools(
      Description("Takes a completed session back to idle, so it takes messages again (send_message).")]
     public Task<SessionDto> ReopenSession(Guid sessionId, CancellationToken ct = default) =>
         Run(() => workspace.ReopenSession(Acting, sessionId, ct));
+
+    [McpServerTool(Name = "integrate_session", Destructive = false, Idempotent = false),
+     Description("Merges a session's branch into the target branch you name (such as main), in every repository of its project, and pushes " +
+                 "the merges to origin, never forced: a target that moved meanwhile refuses the push, and nothing on it is overwritten. " +
+                 "Nothing is pushed anywhere unless every repository merges cleanly; a conflict, or changes the session did not commit, hold " +
+                 "every repository back. Only of an idle or completed session; its status stays as it is. The session's worker carries it out " +
+                 "shortly after: get_integration says how it went (pending, integrated, conflict or failed, and per repository). " +
+                 "askAgentOnConflict: on a conflict, the session's agent is asked, in your name, to merge the target into its own branch and " +
+                 "resolve it; its resolution is never integrated by itself: check it, then call integrate_session again. " +
+                 "Nothing is cleaned up: the session's folder and branch stay. Only an AI can integrate, not the person in the UI.")]
+    public Task<IntegrationDto> IntegrateSession(Guid sessionId,
+        [Description("The branch to merge into, as on origin: \"main\", \"release/1.2\". Not a session's own foreman/… branch.")] string target,
+        [Description("On a conflict, ask the session's agent to resolve it in its own branch. Not for a completed session, which takes no messages.")] bool askAgentOnConflict = false,
+        CancellationToken ct = default) =>
+        Run(() => workspace.IntegrateSession(Acting, sessionId, target, askAgentOnConflict, ct));
+
+    [McpServerTool(Name = "get_integration", ReadOnly = true),
+     Description("The session's last integration (integrate_session) and how it went per repository: merged, upToDate, conflict (with the files), " +
+                 "uncommitted (with the files), heldBack (merges cleanly, not pushed because another repository could not), rejected (origin " +
+                 "refused the push: the target moved, or is protected) or failed. Null when none was asked for.")]
+    public Task<IntegrationDto?> GetIntegration(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.GetIntegration(Acting, sessionId, ct));
 
     [McpServerTool(Name = "delete_session", Destructive = true),
      Description("Deletes a session with its whole conversation, for everyone in the project. This cannot be undone. " +

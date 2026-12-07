@@ -60,9 +60,24 @@ public sealed record WorkerJobDto(
     string? Effort = null);
 
 /// <summary>
+/// An integration for the worker to carry out (Workspace/Integrations.cs): merge <see cref="Branch"/> into
+/// <see cref="Target"/> in every repository, the session's folder being <see cref="Folder"/>, and push the
+/// merges, never forced, only when every repository merged cleanly. <see cref="Message"/>: of the merge commits.
+/// </summary>
+public sealed record IntegrationJobDto(
+    Guid IntegrationId,
+    Guid SessionId,
+    string Folder,
+    string Branch,
+    string Target,
+    string Message,
+    IReadOnlyList<RepositoryDto> Repositories);
+
+/// <summary>
 /// <see cref="Commands"/>: what the owner asked to be done with the worker's processes since the last poll.
 /// <see cref="Stops"/>: sessions it runs that someone asked to stop: end their agent, and finish the turn as stopped.
 /// <see cref="Environments"/>: the projects' environments it is to run, as they should be; any other it stops.
+/// <see cref="Integrations"/>: integrations of sessions whose folder is on it, for it to carry out and report.
 /// </summary>
 public sealed record PollResultDto(
     Guid WorkerId,
@@ -70,7 +85,8 @@ public sealed record PollResultDto(
     IReadOnlyList<WorkerJobDto> Jobs,
     IReadOnlyList<ProcessCommandDto>? Commands = null,
     IReadOnlyList<Guid>? Stops = null,
-    IReadOnlyList<EnvironmentSpecDto>? Environments = null);
+    IReadOnlyList<EnvironmentSpecDto>? Environments = null,
+    IReadOnlyList<IntegrationJobDto>? Integrations = null);
 
 /// <summary>
 /// Pairing daemons with their owner, and the daemon's side of a session: taking
@@ -98,6 +114,9 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
 
     /// <summary>What a daemon says it can do with its poll: one that receives attachments says this.</summary>
     public const string AttachmentsFeature = "attachments";
+
+    /// <summary>A daemon that carries out integrations (SessionIntegrator) says this.</summary>
+    public const string IntegrationsFeature = "integrations";
 
     // No vowels, no look-alikes: nothing to misread, no words (RFC 8628 §6.1).
     private const string UserCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ";
@@ -503,6 +522,84 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         await db.SaveChangesAsync(ct);
         return message.Id;
     }
+
+    /* ------------------------------ integrations ------------------------------ */
+
+    /// <summary>The integrations this worker is to carry out; null for a daemon that cannot.</summary>
+    public async Task<List<IntegrationJobDto>?> Integrations(Guid workerId, IReadOnlyCollection<string>? features, CancellationToken ct)
+    {
+        if (features?.Contains(IntegrationsFeature) != true) return null;
+        var pending = await (
+                from i in db.SessionIntegrations
+                where i.WorkerId == workerId && i.State == IntegrationState.Pending
+                join s in db.AgentSessions on i.SessionId equals s.Id
+                join c in db.Checkouts on s.CheckoutId equals c.Id
+                select new { i.Id, i.SessionId, i.Target, s.ProjectId, s.Title, c.Path, c.Branch })
+            .AsNoTracking().ToListAsync(ct);
+        if (pending.Count == 0) return [];
+
+        var projectIds = pending.Select(p => p.ProjectId).Distinct().ToList();
+        var repositories = (await db.Repositories.AsNoTracking().Where(r => projectIds.Contains(r.ProjectId)).ToListAsync(ct))
+            .ToLookup(r => r.ProjectId);
+        return pending.Select(p => new IntegrationJobDto(
+                p.Id, p.SessionId, p.Path, p.Branch, p.Target,
+                $"Merge {p.Branch} into {p.Target}: {p.Title}",
+                repositories[p.ProjectId].OrderBy(r => r.Name).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList()))
+            .ToList();
+    }
+
+    /// <summary>
+    /// How the worker carried out an integration, per repository. On a conflict, when the orchestrator asked
+    /// for it, the session's agent is asked to resolve it in its own branch, in the orchestrator's name: an idle
+    /// or failed session is queued for it. A completed session is not asked: it takes no messages. Whatever the
+    /// agent does, nothing is integrated until the orchestrator asks again.
+    /// </summary>
+    public async Task ReportIntegration(Guid workerId, Guid integrationId, IReadOnlyList<IntegrationRepositoryInput>? repositories, CancellationToken ct)
+    {
+        var integration = await db.SessionIntegrations.SingleOrDefaultAsync(i =>
+                i.Id == integrationId && i.WorkerId == workerId && i.State == IntegrationState.Pending, ct)
+            ?? throw WorkspaceException.Conflict("not_pending_here");
+        var session = await db.AgentSessions.SingleAsync(s => s.Id == integration.SessionId, ct);
+        var names = await db.Repositories.Where(r => r.ProjectId == session.ProjectId).ToDictionaryAsync(r => r.Id, r => r.Name, ct);
+        if (repositories is null || repositories.Count > names.Count || repositories.Any(r => !names.ContainsKey(r.Id)))
+            throw WorkspaceException.Invalid("repositories_invalid");
+
+        var results = repositories.Select(r => new IntegrationRepositoryDto(
+                r.Id,
+                names[r.Id],
+                r.State,
+                Cut(r.SessionCommit, Workspace.Integrations.CommitMaxLength),
+                Cut(r.TargetCommit, Workspace.Integrations.CommitMaxLength),
+                r.Files?.Take(Workspace.Integrations.MaxFiles).Select(f => Cut(f, Workspace.Integrations.FileMaxLength)!).ToList(),
+                Cut(r.Error, Workspace.Integrations.ErrorMaxLength)))
+            .ToList();
+        var now = Now;
+        integration.Repositories = Workspace.Integrations.Serialize(results);
+        integration.State = Workspace.Integrations.Overall(results);
+        integration.FinishedAt = now;
+
+        if (integration.State == IntegrationState.Conflict && integration.AskAgentOnConflict && session.Status != AgentSessionStatus.Completed)
+        {
+            db.SessionMessages.Add(new SessionMessage
+            {
+                SessionId = session.Id,
+                AuthorKind = ActorKind.Ai,
+                AuthorUserId = integration.RequestedByUserId,
+                AuthorName = integration.RequestedByClient,
+                Text = Workspace.Integrations.ConflictMessage(integration.Target, results),
+                CreatedAt = now,
+            });
+            if (session.Status is AgentSessionStatus.Idle or AgentSessionStatus.Failed)
+                session.Status = AgentSessionStatus.Queued;
+            session.UpdatedAt = now;
+            integration.AgentAsked = true;
+        }
+        audit.Add(AuditTypes.SessionIntegrationReported, integration.RequestedByUserId,
+            detail: $"session={session.Id} target={integration.Target} integration={integration.Id} state={integration.State}");
+        await db.SaveChangesAsync(ct);
+    }
+
+    private static string? Cut(string? value, int max) => value is { Length: > 0 } && value.Length > max ? value[..max] : value;
 
     /* ------------------------ the project's environment ------------------------ */
 

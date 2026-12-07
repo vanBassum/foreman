@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using Foreman.Api.Auth;
+using Foreman.Api.Data;
 using Foreman.Api.Security;
 using Foreman.Api.Workspace;
 
@@ -38,6 +39,12 @@ public sealed record AgentMessageInput(string? Text, string[]? Steps, int? Conte
 public sealed record TitleInput(string? Title);
 
 public sealed record DoneInput(string? Summary);
+
+/// <summary>How an integration went in one repository (the daemon's SessionIntegrator).</summary>
+public sealed record IntegrationRepositoryInput(Guid Id, IntegrationRepositoryState State, string? SessionCommit = null, string? TargetCommit = null,
+    string[]? Files = null, string? Error = null);
+
+public sealed record IntegrationReportInput(IntegrationRepositoryInput[]? Repositories);
 
 public sealed record AgentMessageResultDto(long Id);
 
@@ -226,6 +233,7 @@ public static class WorkerEndpoints
                     Commands = processes.Reported(workerId, reported, projectOf),
                     Stops = stops.Among(input.Running ?? []),
                     Environments = await workers.Environments(workerId, input.Environments, ct),
+                    Integrations = await workers.Integrations(workerId, input.Features, ct),
                 });
             })
             .WithName("Worker_Poll")
@@ -280,6 +288,14 @@ public static class WorkerEndpoints
                 Results.Ok(new AgentMessageResultDto(await workers.ReportDone(WorkerTokenHandler.GetWorkerId(http.User), id, input.Summary, ct))))
             .WithName("Worker_ReportDone")
             .Produces<AgentMessageResultDto>();
+
+        // How an integration of a session went: per repository merged, conflicting, held back or refused.
+        daemon.MapPost("/integrations/{id:guid}", async (Guid id, IntegrationReportInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+            {
+                await workers.ReportIntegration(WorkerTokenHandler.GetWorkerId(http.User), id, input.Repositories, ct);
+                return Results.NoContent();
+            })
+            .WithName("Worker_ReportIntegration");
 
         return app;
     }

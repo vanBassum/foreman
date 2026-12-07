@@ -89,10 +89,52 @@ public sealed record EnvironmentReport(
 /// <summary>Where a change a session asked of its project's environment runs: on this worker (<see cref="Here"/>), or on <see cref="WorkerName"/>.</summary>
 public sealed record EnvironmentHost(bool Here, string? WorkerName, int Generation);
 
+/// <summary>
+/// An orchestrator's request to integrate a session's work (api/Foreman.Api/Workspace/Integrations.cs): merge
+/// <see cref="Branch"/> into <see cref="Target"/> in every repository; the session's folder is <see cref="Folder"/>.
+/// </summary>
+public sealed record IntegrationJob(
+    Guid IntegrationId,
+    Guid SessionId,
+    string Folder,
+    string Branch,
+    string Target,
+    string Message,
+    IReadOnlyList<Repository> Repositories);
+
+public enum IntegrationRepositoryState
+{
+    /// <summary>Merged into the target, and pushed.</summary>
+    Merged,
+    /// <summary>The target has all of the session's commits already: nothing to merge.</summary>
+    UpToDate,
+    /// <summary>The merge conflicts in <see cref="IntegrationRepositoryReport.Files"/>; nothing was merged.</summary>
+    Conflict,
+    /// <summary>The session's folder has changes nobody committed (<see cref="IntegrationRepositoryReport.Files"/>); nothing was merged.</summary>
+    Uncommitted,
+    /// <summary>Merges cleanly, but was not pushed: another repository could not be integrated.</summary>
+    HeldBack,
+    /// <summary>Origin refused the push: the target moved meanwhile. Nothing was overwritten.</summary>
+    Rejected,
+    Failed,
+}
+
+/// <param name="SessionCommit">The session's commit that was to be integrated.</param>
+/// <param name="TargetCommit">The target's commit after: the merge once pushed, else the target as it was.</param>
+public sealed record IntegrationRepositoryReport(
+    Guid Id,
+    string Name,
+    IntegrationRepositoryState State,
+    string? SessionCommit = null,
+    string? TargetCommit = null,
+    IReadOnlyList<string>? Files = null,
+    string? Error = null);
+
 /// <param name="Stops">Sessions this worker runs that someone stopped in Foreman.</param>
 /// <param name="Environments">The projects' environments this worker is to run; null from a Foreman without environments.</param>
+/// <param name="Integrations">Sessions to integrate whose folder is on this worker.</param>
 public sealed record PollResult(Guid WorkerId, string WorkerName, IReadOnlyList<Job> Jobs, IReadOnlyList<ProcessCommand>? Commands = null,
-    IReadOnlyList<Guid>? Stops = null, IReadOnlyList<EnvironmentSpec>? Environments = null);
+    IReadOnlyList<Guid>? Stops = null, IReadOnlyList<EnvironmentSpec>? Environments = null, IReadOnlyList<IntegrationJob>? Integrations = null);
 
 /// <summary>One worker build Foreman offers (api/Foreman.Api/Workers/WorkerReleases.cs).</summary>
 public sealed record WorkerReleaseFile(string Rid, string Url, string Sha256, long Size);
@@ -138,8 +180,8 @@ public sealed class ForemanClient(HttpClient http)
         IReadOnlyList<EnvironmentReport>? environments = null) =>
         Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes, usage, features = Features, environments }, ct);
 
-    /// <summary>What this daemon can do, so Foreman sends what it can take: files with messages.</summary>
-    public static readonly string[] Features = ["attachments"];
+    /// <summary>What this daemon can do, so Foreman sends what it can take: files with messages, integrations.</summary>
+    public static readonly string[] Features = ["attachments", "integrations"];
 
     /// <summary>Writes a file of a message of a session this worker runs to the stream; more than <paramref name="max"/> bytes is refused.</summary>
     public async Task DownloadAttachment(Guid attachmentId, Stream into, long max, CancellationToken ct)
@@ -189,6 +231,10 @@ public sealed class ForemanClient(HttpClient http)
     /// <summary>The agent reports the work done: a signal for an orchestrator, not a status.</summary>
     public Task ReportDone(Guid sessionId, string summary, CancellationToken ct) =>
         Send<JsonElement>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/done", new { summary }, ct);
+
+    /// <summary>How an integration went, per repository.</summary>
+    public Task ReportIntegration(Guid integrationId, IReadOnlyList<IntegrationRepositoryReport> repositories, CancellationToken ct) =>
+        Send<JsonElement?>(HttpMethod.Post, $"/api/worker/integrations/{integrationId}", new { repositories }, ct);
 
     /// <summary>The worker version Foreman serves (open: no token needed).</summary>
     public async Task<WorkerRelease> GetRelease(CancellationToken ct) =>

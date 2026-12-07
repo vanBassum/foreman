@@ -64,10 +64,12 @@ public sealed partial class WorkspaceService
         var goal = await FindGoal(acting, id, ct);
         var sessions = await db.AgentSessions.Where(s => s.GoalId == id).ToListAsync(ct);
         var names = await UserNames(sessions.Select(s => s.StartedByUserId), ct);
-        var reported = await ReportedDone(sessions.Select(s => s.Id).ToList(), ct);
+        var ids = sessions.Select(s => s.Id).ToList();
+        var reported = await ReportedDone(ids, ct);
+        var integrations = await LastIntegrations(ids, ct);
         return new GoalDetailDto(
             (await ToDtos([goal], ct))[0],
-            sessions.OrderByDescending(s => s.UpdatedAt).Select(s => ToDto(s, names, reported.Contains(s.Id))).ToList());
+            sessions.OrderByDescending(s => s.UpdatedAt).Select(s => ToDto(s, names, reported.Contains(s.Id), integrations.GetValueOrDefault(s.Id))).ToList());
     }
 
     public async Task<GoalDto> CreateGoal(Acting acting, Guid projectId, string? title, string? description, GoalStatus? status, CancellationToken ct)
