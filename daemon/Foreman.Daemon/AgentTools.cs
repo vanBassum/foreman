@@ -18,8 +18,8 @@ public sealed record AgentTurn(Guid SessionId, Guid ProjectId, string Folder);
 
 /// <summary>
 /// The tools the daemon gives Claude Code: an MCP server on 127.0.0.1 (a free
-/// port), for managing the project's long-running processes and naming the
-/// session. Each turn gets a token of its own, in an MCP configuration file
+/// port), for managing the project's long-running processes, naming the
+/// session and reporting its work done. Each turn gets a token of its own, in an MCP configuration file
 /// Claude Code is started with; the token reaches only that project's processes.
 /// </summary>
 public sealed class AgentToolServer(DevProcesses processes, EnvironmentRunner environments, DaemonOptions options, ForemanClient client,
@@ -163,7 +163,8 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
         "To let the person try your work, commit it and call run_in_environment: the environment switches to your branch and restarts its processes, " +
         "without an agent, and goes back to what ran before if they fail. " +
         "Start them with these tools instead of running them in the background yourself. " +
-        "Pass folder \"session\" to start_process only for a quick test of your own branch apart from the environment.";
+        "Pass folder \"session\" to start_process only for a quick test of your own branch apart from the environment. " +
+        "When the work of the session is finished, report it with report_done; that does not complete the session, whoever directs it decides.";
 
     private const int StartWait = 15;
 
@@ -183,6 +184,27 @@ public sealed class AgentTools(IHttpContextAccessor http, DevProcesses processes
         if (line.Length == 0) throw new McpException("The title is empty.");
         await client.SetTitle(Turn.SessionId, line.Length > 100 ? line[..100] : line, ct);
         return $"The session is now called \"{line}\".";
+    }
+
+    [McpServerTool(Name = "report_done"),
+     Description("Reports that you consider the work of this session done: what was asked is finished, committed, and checked. " +
+                 "It only tells whoever directs the session (an orchestrator); it does not close or complete the session. " +
+                 "They check the work and decide; until then the session stays as it is and may get more work. " +
+                 "Call it once, at the end of the turn that finished the work, not for every turn.")]
+    public async Task<string> ReportDone(
+        [Description("What is done, in a few lines: what changed, where (branch, commits), how it was checked, and anything left open.")] string summary,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(summary)) throw new McpException("The summary is empty.");
+        try
+        {
+            await client.ReportDone(Turn.SessionId, summary.Trim(), ct);
+        }
+        catch (HttpRequestException e)
+        {
+            throw new McpException(e.Message);
+        }
+        return "Reported. The session is not completed by this: whoever directs it checks the work and decides.";
     }
 
     [McpServerTool(Name = "start_process"),

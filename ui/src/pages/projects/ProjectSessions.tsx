@@ -28,6 +28,7 @@ const STATUSES: SessionStatus[] = [
   "queued",
   "failed",
   "idle",
+  "completed",
 ]
 
 const isStatus = (value: string | null): value is SessionStatus =>

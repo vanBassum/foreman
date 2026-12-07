@@ -63,8 +63,12 @@ export type Actor =
   | { kind: "user"; name: string }
   | { kind: "ai"; client: string; onBehalfOf: string }
 
-/** Queued: no worker has taken it up yet. */
-export type SessionStatus = "queued" | "running" | "waiting" | "idle" | "failed"
+/**
+ * Queued: no worker has taken it up yet. Idle: the turn is over, nothing is asked;
+ * not done. Completed: an orchestrator (an AI over MCP) declared it done.
+ */
+export type SessionStatus =
+  "queued" | "running" | "waiting" | "idle" | "failed" | "completed"
 
 /** Why a session cannot go on without someone: an action to allow, or a question. */
 export interface WaitReason {
@@ -126,6 +130,8 @@ export interface Session {
   /** When it was put out of the active list; null while it is active. */
   /** Someone stopped it: its worker ends the agent at its next poll. */
   stopping: boolean
+  /** The agent reported the work done since people last wrote: a signal, not completion. */
+  doneReported: boolean
   /** The goal of the project it works towards; null for none. */
   goalId: string | null
 }
@@ -161,6 +167,7 @@ export interface GoalSessions {
   waiting: number
   idle: number
   failed: number
+  completed: number
 }
 
 /** Something a project means to reach; sessions may work towards it. */

@@ -18,6 +18,8 @@ public static class AuditTypes
     public const string WorkerRemoved = "worker_removed";
     public const string ProjectShared = "project_shared";
     public const string ProjectUnshared = "project_unshared";
+    public const string SessionCompleted = "session_completed";
+    public const string SessionReopened = "session_reopened";
 }
 
 /// <summary>

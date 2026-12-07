@@ -23,6 +23,8 @@ const DOT: Record<SessionStatus, string> = {
   waiting: "bg-attention ring-2 ring-attention/30 animate-pulse",
   idle: "bg-muted-foreground/40",
   failed: "bg-destructive",
+  // Done for good: filled, but quiet.
+  completed: "bg-foreground/60",
 }
 
 export function StatusDot({
@@ -112,6 +114,7 @@ const STATUS_BADGE: Record<SessionStatus, string> = {
   waiting: "border-attention/40 bg-attention/10 text-attention",
   idle: "border-border text-muted-foreground",
   failed: "border-destructive/30 bg-destructive/10 text-destructive",
+  completed: "border-border bg-muted text-foreground",
 }
 
 /** The status as a pill: a dot and its name. */

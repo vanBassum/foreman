@@ -392,14 +392,26 @@ export function SessionView({ session }: { session: Session }) {
           )}
         >
           <WaitingCard key={`wait-${session.id}`} session={session} />
-          <Composer
-            key={`compose-${session.id}`}
-            projectId={session.projectId}
-            onSend={(text, attachmentIds) =>
-              send(session.id, text, attachmentIds)
-            }
-            footer={!worker && t("workspace.noWorkerYet")}
-          />
+          {session.status === "idle" && session.doneReported && (
+            <p className="rounded-lg border bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
+              {t("workspace.doneReported")}
+            </p>
+          )}
+          {/* Only an orchestrator completes or reopens a session; here it can only be read. */}
+          {session.status === "completed" ? (
+            <p className="rounded-lg border bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
+              {t("workspace.completed")}
+            </p>
+          ) : (
+            <Composer
+              key={`compose-${session.id}`}
+              projectId={session.projectId}
+              onSend={(text, attachmentIds) =>
+                send(session.id, text, attachmentIds)
+              }
+              footer={!worker && t("workspace.noWorkerYet")}
+            />
+          )}
         </div>
       </div>
     </div>

@@ -100,7 +100,7 @@ public sealed class GoalTests : IDisposable
         Assert.Equal(goal.Id, linked.GoalId);
 
         var detail = await Read<GoalDetailDto>(await Send(HttpMethod.Get, $"/api/goals/{goal.Id}", ann));
-        Assert.Equal(new GoalSessionsDto(2, 2, 0, 0, 0, 0), detail.Goal.Sessions);
+        Assert.Equal(new GoalSessionsDto(2, 2, 0, 0, 0, 0, 0), detail.Goal.Sessions);
         Assert.Equal(new[] { first.Id, before.Id }.Order(), detail.Sessions.Select(s => s.Id).Order());
         // Progress is what the sessions do; the goal's status is what people set.
         Assert.Equal(GoalStatus.Open, detail.Goal.Status);

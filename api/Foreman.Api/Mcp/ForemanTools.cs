@@ -114,9 +114,12 @@ public sealed class ForemanTools(
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
         "A session in status 'waiting' needs an answer: answer_session. stop_session ends a session's agent; " +
         "delete_session deletes one. " +
+        "Idle is not done: an idle session only waits for more work. A session's agent may report it done (doneReported, and a \"Reported done: …\" message), " +
+        "but only you decide: complete_session marks an idle session completed, after checking its work; reopen_session takes it back to idle. " +
+        "A completed session takes no messages until it is reopened. " +
         "A project has goals (list_goals, create_goal, update_goal): what it means to reach, with a status you set " +
         "(open, inProgress, done, cancelled); a session can work towards one goal (start_session with goalId, link_session_to_goal), " +
-        "and a goal shows how many of its sessions are queued, running, waiting, idle or failed. " +
+        "and a goal shows how many of its sessions are queued, running, waiting, idle, failed or completed. " +
         "A session's agent runs on a model, at an effort level, within a context limit: Claude Opus 5.5, medium effort and 200k tokens unless chosen otherwise; " +
         "Claude Code compacts the conversation when it reaches the limit. " +
         "list_models gives the choices; pick them in start_session (model, effort, contextLimit) or change them for a session's next turn with set_session_model. " +
@@ -354,7 +357,7 @@ public sealed class ForemanTools(
                 found,
                 await workspace.ListCheckouts(acting, found.Id, ct),
                 (await workspace.ListProcesses(acting, null, null, found.Id, ct)).Select(ToInfo).ToList(),
-                sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed)).ToList(),
+                sessions.Where(s => s.WorkerId == found.Id && s.Status is not (AgentSessionStatus.Idle or AgentSessionStatus.Failed or AgentSessionStatus.Completed)).ToList(),
                 queue.Slots(found.Id, sessions.Select(s => s.Id).ToHashSet()));
         });
 
@@ -636,6 +639,19 @@ public sealed class ForemanTools(
     public Task<SessionDto> StopSession(Guid sessionId, CancellationToken ct = default) =>
         Run(() => workspace.StopSession(Acting, sessionId, ct));
 
+    [McpServerTool(Name = "complete_session", Destructive = false, Idempotent = false),
+     Description("Marks an idle session completed: its work is done, as you decide after checking it. Idle alone does not mean done, " +
+                 "and the agent's own report (doneReported) is only a signal. Only from idle: not while it is queued, running or waiting. " +
+                 "A completed session takes no messages until reopen_session. Nothing is cleaned up: its folder, branch and conversation stay. " +
+                 "Only an AI can complete a session, not the person in the UI; anyone in the project can, through their AI.")]
+    public Task<SessionDto> CompleteSession(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.CompleteSession(Acting, sessionId, ct));
+
+    [McpServerTool(Name = "reopen_session", Destructive = false, Idempotent = false),
+     Description("Takes a completed session back to idle, so it takes messages again (send_message).")]
+    public Task<SessionDto> ReopenSession(Guid sessionId, CancellationToken ct = default) =>
+        Run(() => workspace.ReopenSession(Acting, sessionId, ct));
+
     [McpServerTool(Name = "delete_session", Destructive = true),
      Description("Deletes a session with its whole conversation, for everyone in the project. This cannot be undone. " +
                  "Only whoever started it, or the project's owner, can; not while its agent is running. Its folder and branch stay on the worker.")]
@@ -644,7 +660,7 @@ public sealed class ForemanTools(
 
     [McpServerTool(Name = "send_message", Destructive = false),
      McpMeta("openai/fileParams", JsonValue = ChatGptFileParams),
-     Description("Sends the agent in a session a message: more work, a correction, a follow-up on the same work. An idle or failed session is queued again. " +
+     Description("Sends the agent in a session a message: more work, a correction, a follow-up on the same work. An idle or failed session is queued again; a completed one refuses until reopen_session. " +
                  "For unrelated work, or when the session's context is more than about half full (contextTokens of contextWindow), start a new session instead. " +
                  "Files (screenshots, logs) go along in files or attachments.")]
     public Task<MessageDto> SendMessage(

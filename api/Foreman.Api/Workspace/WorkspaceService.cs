@@ -66,6 +66,10 @@ public sealed record WaitDto(WaitKind Kind, string Text);
 /// <param name="ContextLimit">How many tokens the agent's conversation may grow to before it is compacted.</param>
 /// <param name="Effort">How thoroughly the agent works: low, medium, high, xhigh or max.</param>
 /// <param name="Usage">What the agent has used so far, over all its turns.</param>
+/// <param name="DoneReported">
+/// Since people last wrote, the agent has reported the work done (report_done). Only a signal: the session
+/// is <see cref="AgentSessionStatus.Completed"/> once an orchestrator says so (complete_session), not before.
+/// </param>
 public sealed record SessionDto(
     Guid Id,
     Guid ProjectId,
@@ -84,7 +88,8 @@ public sealed record SessionDto(
     int ContextLimit = AgentModels.DefaultContextLimit,
     string Effort = AgentModels.DefaultEffort,
     SessionUsageDto? Usage = null,
-    bool Stopping = false);
+    bool Stopping = false,
+    bool DoneReported = false);
 
 /// <summary>
 /// What a session's agent has used, over all its turns, as Claude Code reports it.
@@ -144,6 +149,10 @@ public sealed class WorkspaceException(int status, string code, string? detail =
     /// <summary>Seen, but not the user's to change: only a project's owner manages it.</summary>
     public static WorkspaceException OwnerOnly() =>
         new(StatusCodes.Status403Forbidden, "owner_only");
+
+    /// <summary>Only an orchestrator (an AI over MCP) decides this, not a person in the UI.</summary>
+    public static WorkspaceException OrchestratorOnly() =>
+        new(StatusCodes.Status403Forbidden, "orchestrator_only");
 }
 
 /// <summary>
@@ -403,13 +412,14 @@ public sealed partial class WorkspaceService(
         var sessions = await query.ToListAsync(ct);
         var names = await UserNames(sessions.Select(s => s.StartedByUserId), ct);
         // Sorted here: SQLite (the tests) cannot order on a DateTime column.
-        return sessions.OrderByDescending(s => s.UpdatedAt).Select(s => ToDto(s, names)).ToList();
+        var reported = await ReportedDone(sessions.Select(s => s.Id).ToList(), ct);
+        return sessions.OrderByDescending(s => s.UpdatedAt).Select(s => ToDto(s, names, reported.Contains(s.Id))).ToList();
     }
 
     public async Task<SessionDto> GetSession(Acting acting, Guid id, CancellationToken ct)
     {
         var session = await FindSession(acting, id, ct);
-        return ToDto(session, await UserNames([session.StartedByUserId], ct));
+        return ToDto(session, await UserNames([session.StartedByUserId], ct), (await ReportedDone([session.Id], ct)).Count > 0);
     }
 
     /// <summary>The conversation in order; with <paramref name="after"/>, only what came after that message.</summary>
@@ -833,6 +843,49 @@ public sealed partial class WorkspaceService(
     }
 
     /// <summary>
+    /// Declares an idle session done. Only an orchestrator may: an AI a person in the project connected over MCP,
+    /// never the person in the UI and never the session's own agent (which only reports done, see
+    /// <see cref="WorkerService.ReportDone"/>). Only from idle: an agent acts on its session only while it runs,
+    /// so it cannot complete itself. Nothing is cleaned up: folder, branch and conversation stay.
+    /// </summary>
+    public async Task<SessionDto> CompleteSession(Acting acting, Guid sessionId, CancellationToken ct)
+    {
+        if (acting.Kind != ActorKind.Ai) throw WorkspaceException.OrchestratorOnly();
+        var session = await FindSession(acting, sessionId, ct);
+        if (session.Status == AgentSessionStatus.Completed) throw WorkspaceException.Conflict("already_completed");
+        await ChangeStatus(session, from: AgentSessionStatus.Idle, to: AgentSessionStatus.Completed, "not_idle", ct);
+        audit.Add(AuditTypes.SessionCompleted, acting.UserId, detail: $"session={session.Id} client={acting.Client}");
+        await db.SaveChangesAsync(ct);
+        return await GetSession(acting, session.Id, ct);
+    }
+
+    /// <summary>A completed session becomes idle again, so it takes messages. Only an orchestrator may, as with completing.</summary>
+    public async Task<SessionDto> ReopenSession(Acting acting, Guid sessionId, CancellationToken ct)
+    {
+        if (acting.Kind != ActorKind.Ai) throw WorkspaceException.OrchestratorOnly();
+        var session = await FindSession(acting, sessionId, ct);
+        await ChangeStatus(session, from: AgentSessionStatus.Completed, to: AgentSessionStatus.Idle, "not_completed", ct);
+        audit.Add(AuditTypes.SessionReopened, acting.UserId, detail: $"session={session.Id} client={acting.Client}");
+        await db.SaveChangesAsync(ct);
+        return await GetSession(acting, session.Id, ct);
+    }
+
+    /// <summary>
+    /// Conditional, so that a message that queues the session at this moment is never lost under the new status:
+    /// either this change wins, or the session has moved on and the change is refused.
+    /// </summary>
+    private async Task ChangeStatus(AgentSession session, AgentSessionStatus from, AgentSessionStatus to, string refusal, CancellationToken ct)
+    {
+        var changed = await db.AgentSessions
+            .Where(s => s.Id == session.Id && s.Status == from)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(s => s.Status, to)
+                .SetProperty(s => s.UpdatedAt, Now), ct);
+        if (changed == 0) throw WorkspaceException.Conflict(refusal);
+        await db.Entry(session).ReloadAsync(ct);
+    }
+
+    /// <summary>
     /// Adds a message from the person or their AI. A session that had stopped
     /// (idle or failed) is queued again, for a worker to go on with it.
     /// </summary>
@@ -840,6 +893,7 @@ public sealed partial class WorkspaceService(
     public async Task<MessageDto> Send(Acting acting, Guid sessionId, string? text, CancellationToken ct, IReadOnlyCollection<Guid>? attachmentIds = null)
     {
         var session = await FindSession(acting, sessionId, ct);
+        if (session.Status == AgentSessionStatus.Completed) throw WorkspaceException.Conflict("session_completed");
         var attachments = await PendingAttachments(acting, session.ProjectId, attachmentIds, ct);
         var message = NewMessage(acting, ValidMessage(text, attachments.Count > 0), Now);
         message.SessionId = session.Id;
@@ -883,6 +937,21 @@ public sealed partial class WorkspaceService(
         session.UpdatedAt = message.CreatedAt;
         await db.SaveChangesAsync(ct);
         return await GetSession(acting, session.Id, ct);
+    }
+
+    /// <summary>Of these sessions, those whose agent reported the work done since people last wrote (<see cref="SessionDto.DoneReported"/>).</summary>
+    private async Task<HashSet<Guid>> ReportedDone(List<Guid> sessionIds, CancellationToken ct)
+    {
+        if (sessionIds.Count == 0) return [];
+        var reported = await db.SessionMessages
+            .Where(m => sessionIds.Contains(m.SessionId)
+                && m.AuthorKind == ActorKind.Agent
+                && m.Text.StartsWith(WorkerService.DoneReportPrefix)
+                && !db.SessionMessages.Any(later => later.SessionId == m.SessionId && later.Id > m.Id && later.AuthorKind != ActorKind.Agent))
+            .Select(m => m.SessionId)
+            .Distinct()
+            .ToListAsync(ct);
+        return reported.ToHashSet();
     }
 
     private async Task<AgentSession> FindSession(Acting acting, Guid id, CancellationToken ct) =>
@@ -942,7 +1011,7 @@ public sealed partial class WorkspaceService(
             : new ActorDto(ActorKind.Ai, Client: client, OnBehalfOf: name);
     }
 
-    private SessionDto ToDto(AgentSession s, Dictionary<Guid, string> names) => new(
+    private SessionDto ToDto(AgentSession s, Dictionary<Guid, string> names, bool doneReported) => new(
         s.Id,
         s.ProjectId,
         s.CheckoutId,
@@ -960,7 +1029,8 @@ public sealed partial class WorkspaceService(
         AgentModels.ContextLimitOf(s.ContextLimit),
         AgentModels.EffortOf(s.Effort),
         new SessionUsageDto(s.UsageCalls, s.UsageInputTokens, s.UsageOutputTokens, s.UsageCacheReadTokens, s.UsageCacheWriteTokens, s.PeakContextTokens),
-        s.Status == AgentSessionStatus.Running && stops.Asked(s.Id));
+        s.Status == AgentSessionStatus.Running && stops.Asked(s.Id),
+        doneReported);
 
     private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names, IReadOnlyList<AttachmentDto>? attachments = null) => new(
         m.Id,

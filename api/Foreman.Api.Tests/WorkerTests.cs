@@ -196,6 +196,31 @@ public sealed class WorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task The_agent_reporting_done_is_a_signal_in_the_conversation_and_never_completes_the_session()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var (_, session) = await StartSession(ann);
+        var job = Assert.Single((await Poll(token)).Jobs);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Daemon($"/api/worker/sessions/{session.Id}/done", token, new { summary = " " })).StatusCode);
+        await Read<AgentMessageResultDto>(await Daemon($"/api/worker/sessions/{session.Id}/done", token, new { summary = "Health check added." }));
+        await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new { handledThrough = job.Messages[^1].Id, failed = false });
+
+        // Idle, not completed: only an orchestrator completes a session.
+        var reported = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Sessions.Single();
+        Assert.Equal((AgentSessionStatus.Idle, true), (reported.Status, reported.DoneReported));
+        var messages = await Read<List<MessageDto>>(await Ui(HttpMethod.Get, $"/api/sessions/{session.Id}/messages", ann));
+        Assert.Equal(WorkerService.DoneReportPrefix + "Health check added.", messages.Single(m => m.Author.Kind == ActorKind.Agent).Text);
+
+        // Not running any more: no report. And more work from a person makes the earlier report stale.
+        Assert.Equal(HttpStatusCode.Conflict, (await Daemon($"/api/worker/sessions/{session.Id}/done", token, new { summary = "Late." })).StatusCode);
+        await Read<MessageDto>(await Ui(HttpMethod.Post, $"/api/sessions/{session.Id}/messages", ann, new { text = "And a test." }));
+        var asked = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Sessions.Single();
+        Assert.Equal((AgentSessionStatus.Queued, false), (asked.Status, asked.DoneReported));
+    }
+
+    [Fact]
     public async Task A_stopped_session_has_its_worker_end_the_agent_and_goes_idle_with_nothing_left_to_run()
     {
         var ann = await SignIn();

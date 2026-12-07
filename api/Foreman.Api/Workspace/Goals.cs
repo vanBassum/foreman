@@ -4,7 +4,7 @@ using Foreman.Api.Data;
 namespace Foreman.Api.Workspace;
 
 /// <summary>How many sessions work towards a goal, by their status: its progress, beside the status people give it.</summary>
-public sealed record GoalSessionsDto(int Total, int Queued, int Running, int Waiting, int Idle, int Failed);
+public sealed record GoalSessionsDto(int Total, int Queued, int Running, int Waiting, int Idle, int Failed, int Completed);
 
 public sealed record GoalDto(
     Guid Id,
@@ -64,9 +64,10 @@ public sealed partial class WorkspaceService
         var goal = await FindGoal(acting, id, ct);
         var sessions = await db.AgentSessions.Where(s => s.GoalId == id).ToListAsync(ct);
         var names = await UserNames(sessions.Select(s => s.StartedByUserId), ct);
+        var reported = await ReportedDone(sessions.Select(s => s.Id).ToList(), ct);
         return new GoalDetailDto(
             (await ToDtos([goal], ct))[0],
-            sessions.OrderByDescending(s => s.UpdatedAt).Select(s => ToDto(s, names)).ToList());
+            sessions.OrderByDescending(s => s.UpdatedAt).Select(s => ToDto(s, names, reported.Contains(s.Id))).ToList());
     }
 
     public async Task<GoalDto> CreateGoal(Acting acting, Guid projectId, string? title, string? description, GoalStatus? status, CancellationToken ct)
@@ -153,7 +154,8 @@ public sealed partial class WorkspaceService
                     Count(AgentSessionStatus.Running),
                     Count(AgentSessionStatus.Waiting),
                     Count(AgentSessionStatus.Idle),
-                    Count(AgentSessionStatus.Failed)));
+                    Count(AgentSessionStatus.Failed),
+                    Count(AgentSessionStatus.Completed)));
         }).ToList();
     }
 

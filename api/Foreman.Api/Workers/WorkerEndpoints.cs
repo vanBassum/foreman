@@ -37,6 +37,8 @@ public sealed record AgentMessageInput(string? Text, string[]? Steps, int? Conte
 
 public sealed record TitleInput(string? Title);
 
+public sealed record DoneInput(string? Summary);
+
 public sealed record AgentMessageResultDto(long Id);
 
 public sealed record FinishInput(
@@ -272,6 +274,12 @@ public static class WorkerEndpoints
                 return Results.NoContent();
             })
             .WithName("Worker_SetTitle");
+
+        // The agent reports the work done: a signal in the conversation, not a status. Only an orchestrator completes a session.
+        daemon.MapPost("/sessions/{id:guid}/done", async (Guid id, DoneInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(new AgentMessageResultDto(await workers.ReportDone(WorkerTokenHandler.GetWorkerId(http.User), id, input.Summary, ct))))
+            .WithName("Worker_ReportDone")
+            .Produces<AgentMessageResultDto>();
 
         return app;
     }
