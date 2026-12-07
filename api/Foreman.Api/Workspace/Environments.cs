@@ -409,6 +409,19 @@ public sealed partial class WorkspaceService
         return await environments.Dto(projectId, ct);
     }
 
+    /// <summary>Gives a process of the environment (by id or by name) a new name; its command and folder stay.</summary>
+    public async Task<EnvironmentDto> RenameEnvironmentProcess(Acting acting, Guid projectId, string idOrName, string? name, CancellationToken ct)
+    {
+        await CheckProject(acting, projectId, ct);
+        var key = idOrName.Trim();
+        var processes = (await environments.Load(projectId, ct)).Processes;
+        var process = processes.FirstOrDefault(p => Guid.TryParse(key, out var id) && p.Id == id)
+            ?? processes.FirstOrDefault(p => string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase))
+            ?? throw WorkspaceException.NotFound("process");
+        await environments.SetProcess(projectId, process.Id, name, process.Command, process.Directory, ct);
+        return await environments.Dto(projectId, ct);
+    }
+
     /// <summary>Takes a process out of the environment, by id or by name: the worker stops it.</summary>
     public async Task<EnvironmentDto> RemoveEnvironmentProcess(Acting acting, Guid projectId, string idOrName, CancellationToken ct)
     {

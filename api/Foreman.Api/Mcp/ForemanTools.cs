@@ -113,7 +113,7 @@ public sealed class ForemanTools(
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
         "A session in status 'waiting' needs an answer: answer_session. stop_session ends a session's agent; " +
-        "delete_session deletes one. " +
+        "delete_session deletes one, rename_session gives it a new title. " +
         "Idle is not done: an idle session only waits for more work. A session's agent may report it done (doneReported, and a \"Reported done: …\" message), " +
         "but only you decide: complete_session marks an idle session completed, after checking its work; reopen_session takes it back to idle. " +
         "A completed session takes no messages until it is reopened. " +
@@ -133,13 +133,13 @@ public sealed class ForemanTools(
         "A project has one development environment (get_environment): its own folder on one worker, with each repository on a ref " +
         "and the project's apps running there as processes. It runs apart from the sessions and needs no agent: " +
         "run_in_environment has it run a session's branch, another branch or a commit, and the worker switches and restarts the processes itself; " +
-        "if the switch fails, it goes back to what ran before and get_environment says why. " +
-        "set_environment_process and remove_environment_process change which processes it runs, set_environment_worker where. " +
+        "if the switch fails, it goes back to what ran before and get_environment says why. refresh_environment runs the latest of the same refs again. " +
+        "set_environment_process, rename_environment_process and remove_environment_process change which processes it runs, set_environment_worker where. " +
         "list_processes gives the processes (the environment's, and a session's own test ones) with links for the user's browser, " +
         "process_output their output, and app_link a link you can fetch or browse yourself to test an app. " +
         "Files (screenshots, logs, documents) go with start_session and send_message: in ChatGPT, the user's files through 'files'; " +
         "otherwise 'attachments', by an https URL Foreman fetches, inline base64 for small ones, or an id from upload_link. " +
-        "import_file takes them in ahead (an attachment id to send later, read_attachment to check it). " +
+        "import_file takes them in ahead (an attachment id to send later, read_attachment to check it, delete_attachment to drop it unsent). " +
         "The agent gets them in its session's folder and looks at images itself; list_attachments gives where each is on the worker, " +
         "read_attachment shows one. " +
         "Foreman cannot read paths on your machine or in your sandbox. " +
@@ -637,6 +637,14 @@ public sealed class ForemanTools(
         CancellationToken ct = default) =>
         Run(async () => await workspace.SetSessionModel(Acting, sessionId, model, contextLimit, ct, effort));
 
+    [McpServerTool(Name = "rename_session", Destructive = false),
+     Description("Gives a session a new title, when the work has moved on from what it says. Anyone in the project can.")]
+    public Task<SessionDto> RenameSession(
+        Guid sessionId,
+        [Description("The new title, short.")] string title,
+        CancellationToken ct = default) =>
+        Run(() => workspace.RenameSession(Acting, sessionId, title, ct));
+
     [McpServerTool(Name = "stop_session", Destructive = false),
      Description("Stops a session's agent: a running one within a few seconds (stopping is true until then), a queued or waiting one at once. " +
                  "The session goes idle; what was asked of it until now will not run, and what the agent already changed stays on its branch. " +
@@ -752,6 +760,12 @@ public sealed class ForemanTools(
             }
             return imported;
         });
+
+    [McpServerTool(Name = "delete_attachment", Destructive = true),
+     Description("Deletes a file the user imported or uploaded (import_file, upload_link) but has not sent yet. " +
+                 "A file that went with a message stays with it.")]
+    public Task<string> DeleteAttachment(Guid attachmentId, CancellationToken ct = default) =>
+        Run(() => workspace.DeletePendingAttachment(Acting, attachmentId, ct));
 
     [McpServerTool(Name = "list_attachments", ReadOnly = true),
      Description("The files of a session's messages, oldest first, with where each is on the worker: relativePath in the session's folder " +
@@ -890,6 +904,14 @@ public sealed class ForemanTools(
         CancellationToken ct = default) =>
         Run(async () => await workspace.RunInEnvironment(Acting, await workspace.ResolveProject(Acting, project, ct), @ref, repositoryId, sessionId, ct));
 
+    [McpServerTool(Name = "refresh_environment", Destructive = false),
+     Description("Has a project's environment run the latest of the refs it is set to: the worker fetches again and restarts its processes. " +
+                 "For when a branch it runs got new commits. Read get_environment for the outcome.")]
+    public Task<EnvironmentDto> RefreshEnvironment(
+        [Description("The project (id or name).")] string project,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.RefreshEnvironment(Acting, await workspace.ResolveProject(Acting, project, ct), ct));
+
     [McpServerTool(Name = "set_environment_process", Destructive = false),
      Description("Adds a process to a project's environment, or changes the one with this name: a dev server, an API. " +
                  "The worker starts it in the environment's folder, and again after every switch. " +
@@ -901,6 +923,15 @@ public sealed class ForemanTools(
         [Description("Where it runs, relative to the environment's folder: a repository's folder such as \"ui\"; leave out for the folder itself.")] string? directory = null,
         CancellationToken ct = default) =>
         Run(async () => await workspace.SetEnvironmentProcess(Acting, await workspace.ResolveProject(Acting, project, ct), null, name, command, directory, ct));
+
+    [McpServerTool(Name = "rename_environment_process", Destructive = false),
+     Description("Gives a process of a project's environment a new name; its command and folder stay.")]
+    public Task<EnvironmentDto> RenameEnvironmentProcess(
+        [Description("The project (id or name).")] string project,
+        [Description("The process's name or id.")] string process,
+        [Description("The new name, unique in the environment.")] string name,
+        CancellationToken ct = default) =>
+        Run(async () => await workspace.RenameEnvironmentProcess(Acting, await workspace.ResolveProject(Acting, project, ct), process, name, ct));
 
     [McpServerTool(Name = "remove_environment_process", Destructive = true),
      Description("Takes a process out of a project's environment: the worker stops it.")]

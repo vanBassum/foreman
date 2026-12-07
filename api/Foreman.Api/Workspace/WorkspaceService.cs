@@ -796,6 +796,17 @@ public sealed partial class WorkspaceService(
         return await GetSession(acting, session.Id, ct);
     }
 
+    /// <summary>Gives a session a new title. Anyone in the project may, as they may stop it.</summary>
+    public async Task<SessionDto> RenameSession(Acting acting, Guid sessionId, string? title, CancellationToken ct)
+    {
+        var validTitle = ValidTitle(title) ?? throw WorkspaceException.Invalid("title_required");
+        var session = await FindSession(acting, sessionId, ct);
+        session.Title = validTitle;
+        session.UpdatedAt = Now;
+        await db.SaveChangesAsync(ct);
+        return await GetSession(acting, session.Id, ct);
+    }
+
     /// <summary>
     /// Deletes a session with its conversation. Whoever started it may, and the
     /// project's owner; not while its agent runs. Its folder stays on the worker.

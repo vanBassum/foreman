@@ -1087,4 +1087,115 @@ public class McpTests : IDisposable
         Assert.Empty(removed["processes"]!.AsArray());
         Assert.Contains("process_not_found", await ToolError(token, "remove_environment_process", new { project = "SourFace", process = "app" }));
     }
+
+    [Fact]
+    public async Task An_ai_refreshes_the_environment_and_renames_its_processes()
+    {
+        var p = await Join("ann@example.com");
+        var token = await Connect(p);
+        await AddWorker(p, "dev-01");
+        await Tool(token, "create_project", new { name = "SourFace" });
+        await Tool(token, "set_environment_worker", new { project = "SourFace", worker = "dev-01" });
+        await Tool(token, "set_environment_process", new { project = "SourFace", name = "api", command = "dotnet run", directory = "api" });
+        var set = (await Tool(token, "set_environment_process", new { project = "SourFace", name = "ui", command = "npm run dev", directory = "ui" }))!;
+
+        // The same refs again: the worker fetches anew and restarts.
+        var refreshed = (await Tool(token, "refresh_environment", new { project = "SourFace" }))!;
+        Assert.Equal(set["generation"]!.GetValue<int>() + 1, refreshed["generation"]!.GetValue<int>());
+
+        // A new name; the command and folder stay.
+        var renamed = (await Tool(token, "rename_environment_process", new { project = "SourFace", process = "UI", name = "web" }))!;
+        var web = renamed["processes"]!.AsArray().Single(x => x!["name"]!.GetValue<string>() == "web")!;
+        Assert.Equal(("npm run dev", "ui"), (web["command"]!.GetValue<string>(), web["directory"]!.GetValue<string>()));
+        Assert.True(renamed["generation"]!.GetValue<int>() > refreshed["generation"]!.GetValue<int>());
+        var byId = (await Tool(token, "rename_environment_process", new { project = "SourFace", process = web["id"]!.GetValue<Guid>().ToString(), name = "site" }))!;
+        Assert.Equal(["api", "site"], byId["processes"]!.AsArray().Select(x => x!["name"]!.GetValue<string>()).Order());
+
+        Assert.Contains("name_in_use", await ToolError(token, "rename_environment_process", new { project = "SourFace", process = "site", name = "API" }));
+        Assert.Contains("name_required", await ToolError(token, "rename_environment_process", new { project = "SourFace", process = "site", name = " " }));
+        Assert.Contains("process_not_found", await ToolError(token, "rename_environment_process", new { project = "SourFace", process = "ui", name = "x" }));
+
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("project_not_found", await ToolError(bobs, "refresh_environment", new { project = "SourFace" }));
+        Assert.Contains("project_not_found", await ToolError(bobs, "rename_environment_process", new { project = "SourFace", process = "site", name = "x" }));
+    }
+
+    [Fact]
+    public async Task An_ai_renames_a_session()
+    {
+        var token = await Connect(await Join("ann@example.com"));
+        await Tool(token, "create_project", new { name = "SourFace" });
+        var sessionId = (await Tool(token, "start_session", new { project = "SourFace", message = "Fix the login." }))!["id"]!.GetValue<Guid>();
+
+        var renamed = (await Tool(token, "rename_session", new { sessionId, title = "  Login and sign-up  " }))!;
+        Assert.Equal("Login and sign-up", renamed["title"]!.GetValue<string>());
+        Assert.Contains("title_required", await ToolError(token, "rename_session", new { sessionId, title = " " }));
+        Assert.Contains("title_too_long", await ToolError(token, "rename_session", new { sessionId, title = new string('x', AgentSession.TitleMaxLength + 1) }));
+
+        // Anyone in the project can; no one outside it.
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("session_not_found", await ToolError(bobs, "rename_session", new { sessionId, title = "Mine now" }));
+        await Tool(token, "share_project", new { project = "SourFace", email = "bob@example.com" });
+        Assert.Equal("Sign-up", (await Tool(bobs, "rename_session", new { sessionId, title = "Sign-up" }))!["title"]!.GetValue<string>());
+        Assert.Equal("Sign-up", (await Tool(token, "get_session", new { sessionId }))!["session"]!["title"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task An_ai_deletes_a_file_it_imported_but_not_one_it_sent()
+    {
+        var token = await Connect(await Join("ann@example.com"));
+        await Tool(token, "create_project", new { name = "SourFace" });
+        var import = new { project = "SourFace", attachments = new[] { new { name = "notes.txt", contentBase64 = "bm90ZXM=" } } };
+        var unsent = Assert.Single((await Tool(token, "import_file", import))!.AsArray())!["id"]!.GetValue<Guid>();
+        var sent = Assert.Single((await Tool(token, "import_file", import))!.AsArray())!["id"]!.GetValue<Guid>();
+        await Tool(token, "start_session", new { project = "SourFace", message = "Read the notes.", attachments = new[] { new { attachmentId = sent } } });
+
+        // Someone else cannot take Ann's import away.
+        var bobs = await Connect(await Join("bob@example.com"));
+        Assert.Contains("attachment_not_found", await ToolError(bobs, "delete_attachment", new { attachmentId = unsent }));
+
+        await Tool(token, "delete_attachment", new { attachmentId = unsent });
+        Assert.Contains("attachment_not_found", await ToolError(token, "read_attachment", new { attachmentId = unsent }));
+        Assert.Contains("attachment_not_found", await ToolError(token, "delete_attachment", new { attachmentId = unsent }));
+
+        // A file that went with a message stays with it.
+        Assert.Contains("attachment_not_found", await ToolError(token, "delete_attachment", new { attachmentId = sent }));
+        await Tool(token, "read_attachment", new { attachmentId = sent });
+    }
+
+    [Fact]
+    public async Task An_ai_lends_the_users_worker_to_a_shared_project_and_takes_it_back()
+    {
+        var ann = await Join("ann@example.com");
+        var anns = await Connect(ann);
+        var bob = await Join("bob@example.com");
+        var bobs = await Connect(bob);
+        var workerId = await AddWorker(ann, "anns-box");
+        await AddWorker(bob, "bobs-box");
+        await Tool(anns, "create_project", new { name = "SourFace" });
+        await Tool(anns, "share_project", new { project = "SourFace", email = "bob@example.com" });
+
+        // Only its owner lends a worker, and only to a project they are in.
+        Assert.Contains("worker_not_found", await ToolError(bobs, "lend_worker", new { project = "SourFace", worker = "anns-box" }));
+        Assert.Contains("project_not_found", await ToolError(await Connect(await Join("carol@example.com")), "lend_worker",
+            new { project = "SourFace", worker = "anns-box" }));
+        Assert.Contains("worker_not_found", await ToolError(bobs, "start_session", new { project = "SourFace", message = "Go.", worker = "anns-box" }));
+
+        var lent = (await Tool(anns, "lend_worker", new { project = "SourFace", worker = "ANNS-BOX" }))!;
+        Assert.Equal([workerId], lent["lentWorkers"]!.AsArray().Select(w => w!.GetValue<Guid>()));
+        // Lending again changes nothing.
+        Assert.Single((await Tool(anns, "lend_worker", new { project = "SourFace", worker = workerId.ToString() }))!["lentWorkers"]!.AsArray());
+
+        // Bob runs a session on it now, but cannot take it back.
+        var session = (await Tool(bobs, "start_session", new { project = "SourFace", message = "Go.", worker = "anns-box" }))!;
+        Assert.Equal(workerId, session["workerId"]!.GetValue<Guid>());
+        var sessionId = session["id"]!.GetValue<Guid>();
+        Assert.Contains("worker_not_found", await ToolError(bobs, "take_back_worker", new { project = "SourFace", worker = "anns-box" }));
+
+        // Taken back: the session lets go of it, and Bob cannot start there again.
+        var back = (await Tool(anns, "take_back_worker", new { project = "SourFace", worker = "anns-box" }))!;
+        Assert.Empty(back["lentWorkers"]!.AsArray());
+        Assert.Null((await Tool(bobs, "get_session", new { sessionId }))!["session"]!["workerId"]);
+        Assert.Contains("worker_not_found", await ToolError(bobs, "start_session", new { project = "SourFace", message = "Again.", worker = "anns-box" }));
+    }
 }
