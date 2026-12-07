@@ -9,6 +9,7 @@ import {
 } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
+import { useLocation, useNavigate } from "react-router-dom"
 import { toast } from "sonner"
 
 import type { TranslationKey } from "@/i18n"
@@ -52,6 +53,16 @@ export interface Pane {
   active: string | null
 }
 
+/**
+ * A new session before its first message: a tab with an empty chat. It
+ * becomes a session when that message is sent, and is gone after a reload.
+ */
+export interface Draft {
+  id: string
+  projectId: string
+  goalId: string | null
+}
+
 /** At most this many sessions side by side; more do not fit. */
 export const MAX_PANES = 3
 
@@ -83,14 +94,20 @@ interface WorkspaceValue {
   openSession: (sessionId: string, options?: { split?: boolean }) => void
   closeTab: (paneId: string, sessionId: string) => void
 
+  /** The new sessions open as tabs that have no first message yet. */
+  drafts: Draft[]
   /** The project the new-session dialog is open for ("" for no choice yet), or null when it is closed. */
   newSessionFor: string | null
   /** The goal the new session is to work towards, if it was started from one. */
   newSessionGoal: string | null
+  /** With the project known, opens an empty chat for it; without, the dialog to choose one. */
   startNewSession: (projectId?: string, goalId?: string) => void
   closeNewSession: () => void
-  /** Resolves when the session is started and open; rejects (after a toast) when the API refuses. */
-  createSession: (input: NewSession) => Promise<void>
+  /**
+   * Resolves when the session is started and open, in the place of the draft
+   * it was written in, if any; rejects (after a toast) when the API refuses.
+   */
+  createSession: (input: NewSession, draftId?: string) => Promise<void>
 
   /** Whether the new-project dialog is open. */
   newProjectOpen: boolean
@@ -147,6 +164,8 @@ function withoutGone(panes: Pane[], known: Set<string>): Pane[] {
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
   const query = useWorkspaceQuery()
   const data = query.data ?? EMPTY
 
@@ -155,6 +174,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [newSessionFor, setNewSessionFor] = useState<string | null>(null)
   const [newSessionGoal, setNewSessionGoal] = useState<string | null>(null)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
+  const [drafts, setDrafts] = useState<Draft[]>([])
 
   // Until the API has answered, nothing is known to be gone.
   const panes = useMemo(
@@ -162,10 +182,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       query.data
         ? withoutGone(
             storedPanes,
-            new Set(query.data.sessions.map((s) => s.id))
+            new Set([
+              ...query.data.sessions.map((s) => s.id),
+              ...drafts.map((d) => d.id),
+            ])
           )
         : storedPanes,
-    [storedPanes, query.data]
+    [storedPanes, query.data, drafts]
   )
 
   useEffect(() => {
@@ -235,10 +258,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return [{ ...p, tabs, active }]
       })
       setPanes(next)
+      setDrafts((current) => current.filter((d) => d.id !== sessionId))
       if (!next.some((p) => p.id === focusedPaneId))
         setFocusedPaneId(next[0].id)
     },
     [panes, focusedPaneId]
+  )
+
+  const projects = data.projects
+  const startNewSession = useCallback(
+    (projectId?: string, goalId?: string) => {
+      const known = projectId ?? (projects.length === 1 ? projects[0].id : "")
+      if (!known) {
+        setNewSessionFor("")
+        setNewSessionGoal(null)
+        return
+      }
+      // One empty chat per project and goal is enough: show that one again.
+      const draft = drafts.find(
+        (d) => d.projectId === known && d.goalId === (goalId ?? null)
+      ) ?? { id: `draft-${newId()}`, projectId: known, goalId: goalId ?? null }
+      if (!drafts.includes(draft)) setDrafts([...drafts, draft])
+      openSession(draft.id)
+      if (pathname !== "/") navigate("/")
+    },
+    [projects, drafts, openSession, pathname, navigate]
   )
 
   /** Tells the user what went wrong, then passes the failure on. */
@@ -267,7 +311,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   )
 
   const createSession = useCallback(
-    async (input: NewSession) => {
+    async (input: NewSession, draftId?: string) => {
       const session = await startSession(input).catch(reportError)
       // Known at once, so the tab does not wait for the next poll.
       queryClient.setQueryData<Workspace>(WORKSPACE_KEY, (current) =>
@@ -276,7 +320,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           : current
       )
       setNewSessionFor(null)
-      openSession(session.id)
+      if (draftId) {
+        // The panes as they are now: they may have changed while it started.
+        const swap = (id: string) => (id === draftId ? session.id : id)
+        setPanes((current) =>
+          current.map((p) => ({
+            ...p,
+            tabs: p.tabs.map(swap),
+            active: p.active && swap(p.active),
+          }))
+        )
+        setDrafts((current) => current.filter((d) => d.id !== draftId))
+      } else {
+        openSession(session.id)
+      }
       refresh(session.id)
     },
     [queryClient, openSession, refresh, reportError]
@@ -326,12 +383,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       focusPane: setFocusedPaneId,
       openSession,
       closeTab,
+      drafts,
       newSessionFor,
       newSessionGoal,
-      startNewSession: (projectId, goalId) => {
-        setNewSessionFor(projectId ?? "")
-        setNewSessionGoal(goalId ?? null)
-      },
+      startNewSession,
       closeNewSession: () => setNewSessionFor(null),
       createSession,
       newProjectOpen,
@@ -348,8 +403,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       focused,
       openSession,
       closeTab,
+      drafts,
       newSessionFor,
       newSessionGoal,
+      startNewSession,
       createSession,
       newProjectOpen,
       send,

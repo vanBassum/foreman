@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 import type { Session } from "./model"
 import { StatusBadge, StatusDot } from "./SessionBits"
 import { isBusy, SessionMenu, useStopSession } from "./SessionMenu"
-import { SessionView } from "./SessionView"
+import { DraftView, SessionView } from "./SessionView"
 import {
   ProcessList,
   SessionTerminals,
@@ -145,6 +145,7 @@ export function SessionPane({
   const {
     sessions,
     projects,
+    drafts,
     panes,
     focusedPaneId,
     focusPane,
@@ -156,11 +157,13 @@ export function SessionPane({
   const active = sessions.find((s) => s.id === pane.active)
   const projectName = (projectId: string) =>
     projects.find((p) => p.id === projectId)?.name ?? ""
+  const activeDraft = drafts.find((d) => d.id === pane.active)
   const canSplit = panes.length < MAX_PANES && pane.tabs.length > 1 && active
+  const draftTitle = t("newSession.title")
 
   return (
     <section
-      aria-label={active?.title}
+      aria-label={active?.title ?? (activeDraft && draftTitle)}
       className="flex h-full min-w-0 flex-col"
       onMouseDownCapture={() => focusPane(pane.id)}
     >
@@ -171,12 +174,15 @@ export function SessionPane({
         >
           {pane.tabs.map((id) => {
             const session = sessions.find((s) => s.id === id)
-            if (!session) return null
+            const projectId =
+              session?.projectId ?? drafts.find((d) => d.id === id)?.projectId
+            if (!projectId) return null
+            const title = session?.title ?? draftTitle
             const selected = id === pane.active
             return (
               <div
                 key={id}
-                title={`${projectName(session.projectId)} · ${session.title}`}
+                title={`${projectName(projectId)} · ${title}`}
                 className={cn(
                   "group/tab relative -mb-px flex shrink-0 items-center border-r text-xs",
                   // The tab in front sits on the session: no rule between them.
@@ -198,12 +204,16 @@ export function SessionPane({
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  <StatusDot status={session.status} />
-                  <span className="max-w-40 truncate">{session.title}</span>
+                  {session ? (
+                    <StatusDot status={session.status} />
+                  ) : (
+                    <Plus className="size-3" />
+                  )}
+                  <span className="max-w-40 truncate">{title}</span>
                 </button>
                 <button
                   type="button"
-                  aria-label={t("workspace.closeTab", { title: session.title })}
+                  aria-label={t("workspace.closeTab", { title })}
                   onClick={() => closeTab(pane.id, id)}
                   className={cn(
                     "mr-1 rounded-sm p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -222,7 +232,9 @@ export function SessionPane({
             className="my-auto ml-1 shrink-0"
             aria-label={t("workspace.newSession")}
             title={t("workspace.newSession")}
-            onClick={() => startNewSession(active?.projectId)}
+            onClick={() =>
+              startNewSession(active?.projectId ?? activeDraft?.projectId)
+            }
           >
             <Plus />
           </Button>
@@ -244,6 +256,17 @@ export function SessionPane({
 
       {active ? (
         <ActiveSession key={active.id} session={active} />
+      ) : activeDraft ? (
+        <>
+          <header className="flex min-h-11 shrink-0 items-center gap-1 border-b px-3 text-sm">
+            <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">
+              {projectName(activeDraft.projectId)}
+            </span>
+            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+            <h2 className="min-w-0 truncate font-medium">{draftTitle}</h2>
+          </header>
+          <DraftView key={activeDraft.id} draft={activeDraft} />
+        </>
       ) : (
         <p className="m-auto max-w-xs p-6 text-center text-sm text-muted-foreground">
           {t("workspace.noSessionOpen")}

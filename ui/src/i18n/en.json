@@ -248,6 +248,7 @@
   "newSession.goal": "Goal",
   "newSession.noGoal": "No goal",
   "newSession.start": "Start session",
+  "newSession.firstMessageStarts": "Your first message starts the session",
   "settings.title": "Settings",
   "settings.ai": "Your AI",
   "settings.users": "Users",
