@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Hosting.Systemd;
 using Microsoft.Extensions.Hosting.WindowsServices;
 
@@ -7,17 +8,40 @@ namespace Foreman.Daemon;
 /// <summary>
 /// What a worker remembers between starts, so a downloaded worker also starts
 /// with a double-click: Foreman's address and the work directory, in
-/// %APPDATA%\Foreman\worker.json (~/.config/Foreman/worker.json elsewhere).
+/// %APPDATA%\Foreman\worker.json (~/.config/Foreman/worker.json elsewhere), or
+/// in instances\&lt;name&gt;\worker.json there for a named instance.
 /// The command line, environment and appsettings.json still win.
 /// </summary>
-public sealed class WorkerSettings
+public sealed partial class WorkerSettings
 {
     public string? ApiUrl { get; set; }
     public string? WorkDirectory { get; set; }
 
-    public static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create),
-        "Foreman", "worker.json");
+    public static string DefaultPath => PathFor(null);
+
+    /// <summary>worker.json of the one worker of a machine, or of a named instance.</summary>
+    public static string PathFor(string? instance) => Path.Combine(Folder(instance), "worker.json");
+
+    /// <summary>
+    /// What a worker keeps outside its work directory: %APPDATA%\Foreman for the
+    /// one worker of a machine, %APPDATA%\Foreman\instances\&lt;name&gt; for a named one.
+    /// </summary>
+    public static string Folder(string? instance)
+    {
+        var root = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create),
+            "Foreman");
+        return instance is null ? root : Path.Combine(root, "instances", instance);
+    }
+
+    /// <summary>
+    /// An instance name becomes part of folder names and the worker's name:
+    /// letters, digits, '-' and '_', at most 32, starting with a letter or digit.
+    /// </summary>
+    public static bool IsValidInstance(string name) => InstanceName().IsMatch(name);
+
+    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")]
+    private static partial Regex InstanceName();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 

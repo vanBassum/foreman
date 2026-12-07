@@ -11,13 +11,17 @@ using Foreman.Daemon;
 Updater.CleanUp();
 
 var builder = Host.CreateApplicationBuilder(args);
+var instance = builder.Configuration["Foreman:Instance"]?.Trim() is { Length: > 0 } name ? name : null;
+var settingsPath = WorkerSettings.PathFor(instance);
+if (instance is not null && !WorkerSettings.IsValidInstance(instance))
+    return Stop("Foreman:Instance must be a short name of letters, digits, '-' and '_', e.g. \"work\".");
 // Foreman's address and the work directory as remembered from an earlier
 // start, or asked for: a downloaded worker also starts with a double-click.
-WorkerSettings.Apply(builder.Configuration, WorkerSettings.DefaultPath);
+WorkerSettings.Apply(builder.Configuration, settingsPath);
 if (WorkerSettings.NormalizeUrl(builder.Configuration["Foreman:ApiUrl"]) is null)
     return Stop("Foreman:ApiUrl must be the address of Foreman, e.g. https://foreman.example.nl.");
 
-builder.Services.AddWindowsService(o => o.ServiceName = "Foreman daemon");
+builder.Services.AddWindowsService(o => o.ServiceName = instance is null ? "Foreman daemon" : $"Foreman daemon ({instance})");
 builder.Services.AddSystemd();
 // As in appsettings.json, which a downloaded worker (one file) does not have:
 // without these, every poll would be logged by HttpClient.
@@ -31,13 +35,7 @@ builder.Logging.AddSimpleConsole(o =>
 
 builder.Services.AddOptions<DaemonOptions>()
     .Bind(builder.Configuration.GetSection(DaemonOptions.Section))
-    .PostConfigure(o =>
-    {
-        if (string.IsNullOrWhiteSpace(o.WorkDirectory))
-            o.WorkDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "foreman-work");
-        o.WorkDirectory = Path.GetFullPath(Environment.ExpandEnvironmentVariables(o.WorkDirectory));
-        o.ApiUrl = o.ApiUrl.Trim().TrimEnd('/');
-    })
+    .PostConfigure(o => o.Complete(Environment.GetEnvironmentVariable(Processes.ClaudeConfigDirectoryVariable)))
     .Validate(o => Uri.TryCreate(o.ApiUrl, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http",
         "Foreman:ApiUrl must be the address of Foreman, e.g. https://foreman.example.nl.")
     .Validate(o => o.Capacity is >= 1 and <= 8, "Foreman:Capacity must be 1 to 8.")
@@ -67,26 +65,42 @@ builder.Services.AddSingleton<AgentToolServer>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentToolServer>());
 builder.Services.AddHostedService<Daemon>();
 
+IHost host;
+DaemonOptions options;
 try
 {
-    builder.Build().Run();
+    host = builder.Build();
+    options = host.Services.GetRequiredService<DaemonOptions>();
 }
 catch (OptionsValidationException e)
 {
     return Stop([.. e.Failures]);
 }
 
+var workDirectoryLock = WorkDirectoryLock.TryAcquire(options.StateDirectory);
+if (workDirectoryLock is null)
+    return Stop($"Another worker already runs in {options.WorkDirectory}.",
+        "Give each worker on this machine its own --Foreman:Instance=<name> (or its own --Foreman:WorkDirectory).");
+if (options.Claude.ConfigDirectory is { } claudeFolder && !Directory.Exists(claudeFolder))
+    host.Services.GetRequiredService<ILogger<Program>>().LogWarning(
+        "Claude Code's folder {Folder} does not exist yet. Sign in to Claude Code there once: set {Variable}={Folder} and run `claude`.",
+        claudeFolder, Processes.ClaudeConfigDirectoryVariable, claudeFolder);
+
+host.Run();
+
+// Before the new version starts: it takes the lock.
+workDirectoryLock.Dispose();
 // Stopped for an update: the new version takes over.
 Updater.RestartIfUpdated();
 // As RestartIfUpdated left it: 1 asks a service manager to start the new version.
 return Environment.ExitCode;
 
 /// <summary>A setting is missing or wrong: say which, without a stack trace.</summary>
-static int Stop(params string[] failures)
+int Stop(params string[] failures)
 {
     Console.Error.WriteLine();
     foreach (var failure in failures) Console.Error.WriteLine($"  {failure}");
-    Console.Error.WriteLine($"  Settings: --Foreman:ApiUrl=https://... on the command line, or {WorkerSettings.DefaultPath}");
+    Console.Error.WriteLine($"  Settings: --Foreman:ApiUrl=https://... on the command line, or {settingsPath}");
     if (WorkerSettings.CanAsk && OperatingSystem.IsWindows())
     {
         // Started with a double-click, the window would close before it is read.
