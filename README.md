@@ -4,8 +4,8 @@ One repository, three parts that belong together:
 
 | Folder | What | Image |
 | --- | --- | --- |
-| `api/` | ASP.NET Core API (.NET 10, EF Core, PostgreSQL), sign-in through Authentik | `ghcr.io/babaprojects/foreman-api` |
-| `ui/` | React UI (Vite, TypeScript, Tailwind, shadcn/ui), served by nginx | `ghcr.io/babaprojects/foreman-ui` |
+| `api/` | ASP.NET Core API (.NET 10, EF Core, PostgreSQL), sign-in through Authentik | `ghcr.io/vanbassum/foreman-api` |
+| `ui/` | React UI (Vite, TypeScript, Tailwind, shadcn/ui), served by nginx | `ghcr.io/vanbassum/foreman-ui` |
 | `daemon/` | The worker: a headless .NET program that pairs with an account and runs Claude Code for its sessions ([daemon/README.md](daemon/README.md)) | inside the API image, for download |
 
 UI and API share one origin: the UI image serves only the static files, and the reverse proxy in front routes `/api` (and `/.well-known/oauth-*`) to the API. The session cookie is then first-party and `SameSite=Strict`, and no CORS is needed. The API and UI started from Curio and Relic, stripped down to sign-in, user management and the MCP plumbing.
@@ -212,8 +212,8 @@ In Authentik, create an OAuth2/OpenID provider (confidential client) with redire
 
 GitHub Actions builds each part in Docker on the self-hosted `strato` runners, only when its folder changes:
 
-- `.github/workflows/api.yml` (on changes in `api/` or `daemon/`; built from the repository root with `-f api/Dockerfile`): the API's and the worker's tests (Dockerfile stage `test`), then on `main` publishes `ghcr.io/babaprojects/foreman-api:sha-<12 hex>` and `:main`.
-- `.github/workflows/ui.yml`: lint and build (stage `build`), then on `main` publishes `ghcr.io/babaprojects/foreman-ui:sha-<12 hex>` and `:main`.
+- `.github/workflows/api.yml` (on changes in `api/` or `daemon/`; built from the repository root with `-f api/Dockerfile`): the API's and the worker's tests (Dockerfile stage `test`), then on `main` publishes `ghcr.io/vanbassum/foreman-api:sha-<12 hex>` and `:main`.
+- `.github/workflows/ui.yml`: lint and build (stage `build`), then on `main` publishes `ghcr.io/vanbassum/foreman-ui:sha-<12 hex>` and `:main`.
 
 ### The worker for download
 

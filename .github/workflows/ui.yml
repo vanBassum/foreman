@@ -4,7 +4,7 @@ name: UI
 # and the Vite build run inside the Docker build (Dockerfile stage `build`),
 # so the PR's code never runs on the runner itself.
 # A push to main then publishes one image, tagged with the commit it was built
-# from: ghcr.io/babaprojects/foreman-ui:sha-<12 hex>, plus the moving alias `main`.
+# from: ghcr.io/vanbassum/foreman-ui:sha-<12 hex>, plus the moving alias `main`.
 
 on:
   push:
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/babaprojects/foreman-ui
+  IMAGE: ghcr.io/vanbassum/foreman-ui
 
 jobs:
   build:

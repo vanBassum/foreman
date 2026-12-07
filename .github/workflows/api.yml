@@ -5,7 +5,7 @@ name: API
 # `test`), so the PR's code never runs on the runner itself. The build context
 # is the repository root: the image carries the worker builds for download.
 # A push to main then publishes one image, tagged with the commit it was built
-# from: ghcr.io/babaprojects/foreman-api:sha-<12 hex>, plus the moving alias `main`.
+# from: ghcr.io/vanbassum/foreman-api:sha-<12 hex>, plus the moving alias `main`.
 
 on:
   push:
@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/babaprojects/foreman-api
+  IMAGE: ghcr.io/vanbassum/foreman-api
 
 jobs:
   build:

@@ -21,8 +21,8 @@ don't edit it, and ask the owner when a secret has to change.
 
 ## Deploying
 
-**Code changes** deploy themselves. A push to `main` of BabaProjects/foreman builds
-`ghcr.io/babaprojects/foreman-api:main` and `ghcr.io/babaprojects/foreman-ui:main`
+**Code changes** deploy themselves. A push to `main` of vanBassum/foreman builds
+`ghcr.io/vanbassum/foreman-api:main` and `ghcr.io/vanbassum/foreman-ui:main`
 (`.github/workflows/`). Watchtower on the server picks the new images up within about 5 minutes.
 The packages are public, because the server has no GHCR login.
 
