@@ -20,6 +20,8 @@ public static class AuditTypes
     public const string ProjectUnshared = "project_unshared";
     public const string SessionCompleted = "session_completed";
     public const string SessionReopened = "session_reopened";
+    public const string SessionIntegrationRequested = "session_integration_requested";
+    public const string SessionIntegrationReported = "session_integration_reported";
 }
 
 /// <summary>

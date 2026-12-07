@@ -620,6 +620,70 @@ namespace Foreman.Api.Data.Migrations
                     b.ToTable("Repositories");
                 });
 
+            modelBuilder.Entity("Foreman.Api.Data.SessionIntegration", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("AgentAsked")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("AskAgentOnConflict")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Repositories")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("RequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RequestedByClient")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("RequestedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Target")
+                        .IsRequired()
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<Guid>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestedByUserId");
+
+                    b.HasIndex("SessionId");
+
+                    b.HasIndex("WorkerId", "State");
+
+                    b.HasIndex(new[] { "SessionId" }, "IX_SessionIntegrations_Pending")
+                        .IsUnique()
+                        .HasFilter("\"State\" = 'Pending'");
+
+                    b.ToTable("SessionIntegrations");
+                });
+
             modelBuilder.Entity("Foreman.Api.Data.SessionMessage", b =>
                 {
                     b.Property<long>("Id")
@@ -1053,6 +1117,27 @@ namespace Foreman.Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Foreman.Api.Data.SessionIntegration", b =>
+                {
+                    b.HasOne("Foreman.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("RequestedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Foreman.Api.Data.AgentSession", null)
+                        .WithMany()
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Foreman.Api.Data.Worker", null)
+                        .WithMany()
+                        .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Foreman.Api.Data.SessionMessage", b =>
                 {
                     b.HasOne("Foreman.Api.Data.User", null)
@@ -1109,14 +1194,14 @@ namespace Foreman.Api.Data.Migrations
                     b.Navigation("Repositories");
                 });
 
-            modelBuilder.Entity("Foreman.Api.Data.SessionMessage", b =>
-                {
-                    b.Navigation("Attachments");
-                });
-
             modelBuilder.Entity("Foreman.Api.Data.ProjectEnvironment", b =>
                 {
                     b.Navigation("Processes");
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.SessionMessage", b =>
+                {
+                    b.Navigation("Attachments");
                 });
 
             modelBuilder.Entity("Foreman.Api.Data.User", b =>

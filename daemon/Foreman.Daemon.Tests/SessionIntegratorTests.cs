@@ -221,7 +221,7 @@ public sealed class SessionIntegratorTests : IDisposable
 
         Assert.Equal(IntegrationRepositoryState.Failed, reports[0].State);
         Assert.Contains("release", reports[0].Error);
-        Assert.Equal(1, (await Git(app.Url, "branch", "--list")).Split('\n').Length);
+        Assert.Equal("main", await Git(app.Url, "branch", "--list", "--format=%(refname:short)"));
     }
 
     [Fact]

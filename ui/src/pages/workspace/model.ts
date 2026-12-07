@@ -134,6 +134,16 @@ export interface Session {
   doneReported: boolean
   /** The goal of the project it works towards; null for none. */
   goalId: string | null
+  /** Its last integration into a target branch, apart from its status; null if none was asked for. */
+  integration: SessionIntegration | null
+}
+
+/** An orchestrator's request to merge a session's branch into a target branch, in brief. */
+export interface SessionIntegration {
+  id: string
+  target: string
+  state: "pending" | "integrated" | "conflict" | "failed"
+  requestedAt: string
 }
 
 /** A session's use of the model, as Claude Code reports it. */

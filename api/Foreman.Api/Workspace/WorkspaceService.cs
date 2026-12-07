@@ -70,6 +70,7 @@ public sealed record WaitDto(WaitKind Kind, string Text);
 /// Since people last wrote, the agent has reported the work done (report_done). Only a signal: the session
 /// is <see cref="AgentSessionStatus.Completed"/> once an orchestrator says so (complete_session), not before.
 /// </param>
+/// <param name="Integration">The last integration of its branch (integrate_session); apart from <see cref="Status"/>, and null when none was asked for.</param>
 public sealed record SessionDto(
     Guid Id,
     Guid ProjectId,
@@ -89,7 +90,8 @@ public sealed record SessionDto(
     string Effort = AgentModels.DefaultEffort,
     SessionUsageDto? Usage = null,
     bool Stopping = false,
-    bool DoneReported = false);
+    bool DoneReported = false,
+    IntegrationStatusDto? Integration = null);
 
 /// <summary>
 /// What a session's agent has used, over all its turns, as Claude Code reports it.
@@ -412,14 +414,17 @@ public sealed partial class WorkspaceService(
         var sessions = await query.ToListAsync(ct);
         var names = await UserNames(sessions.Select(s => s.StartedByUserId), ct);
         // Sorted here: SQLite (the tests) cannot order on a DateTime column.
-        var reported = await ReportedDone(sessions.Select(s => s.Id).ToList(), ct);
-        return sessions.OrderByDescending(s => s.UpdatedAt).Select(s => ToDto(s, names, reported.Contains(s.Id))).ToList();
+        var ids = sessions.Select(s => s.Id).ToList();
+        var reported = await ReportedDone(ids, ct);
+        var integrations = await LastIntegrations(ids, ct);
+        return sessions.OrderByDescending(s => s.UpdatedAt).Select(s => ToDto(s, names, reported.Contains(s.Id), integrations.GetValueOrDefault(s.Id))).ToList();
     }
 
     public async Task<SessionDto> GetSession(Acting acting, Guid id, CancellationToken ct)
     {
         var session = await FindSession(acting, id, ct);
-        return ToDto(session, await UserNames([session.StartedByUserId], ct), (await ReportedDone([session.Id], ct)).Count > 0);
+        return ToDto(session, await UserNames([session.StartedByUserId], ct), (await ReportedDone([session.Id], ct)).Count > 0,
+            (await LastIntegrations([session.Id], ct)).GetValueOrDefault(session.Id));
     }
 
     /// <summary>The conversation in order; with <paramref name="after"/>, only what came after that message.</summary>
@@ -1011,7 +1016,7 @@ public sealed partial class WorkspaceService(
             : new ActorDto(ActorKind.Ai, Client: client, OnBehalfOf: name);
     }
 
-    private SessionDto ToDto(AgentSession s, Dictionary<Guid, string> names, bool doneReported) => new(
+    private SessionDto ToDto(AgentSession s, Dictionary<Guid, string> names, bool doneReported, IntegrationStatusDto? integration = null) => new(
         s.Id,
         s.ProjectId,
         s.CheckoutId,
@@ -1030,7 +1035,8 @@ public sealed partial class WorkspaceService(
         AgentModels.EffortOf(s.Effort),
         new SessionUsageDto(s.UsageCalls, s.UsageInputTokens, s.UsageOutputTokens, s.UsageCacheReadTokens, s.UsageCacheWriteTokens, s.PeakContextTokens),
         s.Status == AgentSessionStatus.Running && stops.Asked(s.Id),
-        doneReported);
+        doneReported,
+        integration);
 
     private static MessageDto ToDto(SessionMessage m, Dictionary<Guid, string> names, IReadOnlyList<AttachmentDto>? attachments = null) => new(
         m.Id,
