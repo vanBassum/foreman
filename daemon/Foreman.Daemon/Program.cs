@@ -53,6 +53,9 @@ builder.Services.AddSingleton<CredentialStore>();
 builder.Services.AddSingleton<SessionFolders>();
 builder.Services.AddSingleton<SessionAttachments>();
 builder.Services.AddSingleton<FlashLoreAccess>();
+// Claude Code's folder as the worker gives it to Claude Code: an instance has its own (CLAUDE_CONFIG_DIR is only set for Claude Code).
+builder.Services.AddSingleton(sp => new SessionTranscripts(sp.GetRequiredService<ForemanClient>(),
+    sp.GetRequiredService<ILogger<SessionTranscripts>>(), sp.GetRequiredService<DaemonOptions>().Claude.ConfigDirectory));
 builder.Services.AddSingleton<SessionRunner>();
 builder.Services.AddSingleton<AppTunnel>();
 builder.Services.AddSingleton<DevProcesses>();

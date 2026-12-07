@@ -421,8 +421,16 @@ public sealed class Attachment
     /// <summary>SHA-256 of the bytes, which the worker checks what it downloaded against.</summary>
     public required byte[] Sha256 { get; set; }
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>
+    /// Its bytes' key in the object store; null for an attachment whose bytes
+    /// are only in <see cref="AttachmentContent"/> (from before the object
+    /// store, or without one). Copied ones keep their row there too.
+    /// </summary>
+    public string? BlobKey { get; set; }
 }
 
+/// <summary>The bytes of an attachment in the database (see <see cref="Attachment.BlobKey"/>).</summary>
 public sealed class AttachmentContent
 {
     public Guid AttachmentId { get; set; }
@@ -494,4 +502,35 @@ public sealed class SessionIntegration
 
     /// <summary>Why it failed as a whole, apart from any repository: the worker never carried it out.</summary>
     public string? Error { get; set; }
+}
+
+/// <summary>
+/// One file of an agent's conversation as Claude Code keeps it on the worker:
+/// the transcript "&lt;id&gt;.jsonl", or a file in its folder "&lt;id&gt;/…"
+/// (subagents, large tool results). The worker uploads each after a turn,
+/// gzipped, to the object store under <see cref="BlobKey"/>; another worker
+/// downloads them to go on with the conversation.
+/// </summary>
+public sealed class SessionTranscriptFile
+{
+    public const int PathMaxLength = 300;
+
+    public Guid Id { get; set; }
+    public Guid SessionId { get; set; }
+
+    /// <summary>Claude Code's id of the conversation (<see cref="AgentSession.AgentSessionId"/>).</summary>
+    public required string AgentSessionId { get; set; }
+
+    /// <summary>Relative to Claude Code's project folder, with '/' (see Transcripts.ValidPath).</summary>
+    public required string Path { get; set; }
+
+    /// <summary>The file's size and SHA-256, uncompressed.</summary>
+    public long Size { get; set; }
+    public required byte[] Sha256 { get; set; }
+
+    public required string BlobKey { get; set; }
+
+    /// <summary>The worker that uploaded it last.</summary>
+    public Guid? WorkerId { get; set; }
+    public DateTime UpdatedAt { get; set; }
 }

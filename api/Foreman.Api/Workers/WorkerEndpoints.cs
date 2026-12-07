@@ -263,6 +263,23 @@ public static class WorkerEndpoints
                 Results.Bytes((await workers.ReadAttachment(WorkerTokenHandler.GetWorkerId(http.User), id, ct)).Data, "application/octet-stream"))
             .WithName("Worker_GetAttachment");
 
+        // The agent's conversation, kept after each turn and got back by another worker (Transcripts).
+        daemon.MapGet("/sessions/{id:guid}/transcripts/{agentSessionId}", async (Guid id, string agentSessionId, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(await workers.TranscriptFiles(WorkerTokenHandler.GetWorkerId(http.User), id, agentSessionId, ct)))
+            .WithName("Worker_ListTranscriptFiles")
+            .Produces<List<TranscriptFileDto>>();
+
+        daemon.MapGet("/sessions/{id:guid}/transcripts/{agentSessionId}/file", async (Guid id, string agentSessionId, string? path, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Stream(await workers.ReadTranscriptFile(WorkerTokenHandler.GetWorkerId(http.User), id, agentSessionId, path, ct), "application/gzip"))
+            .WithName("Worker_GetTranscriptFile");
+
+        // The body is the file, gzipped.
+        daemon.MapPut("/sessions/{id:guid}/transcripts/{agentSessionId}/file", async (Guid id, string agentSessionId, string? path, HttpContext http, WorkerService workers, CancellationToken ct) =>
+                Results.Ok(await workers.SaveTranscriptFile(WorkerTokenHandler.GetWorkerId(http.User), id, agentSessionId, path, http.Request.Body, ct)))
+            .WithName("Worker_SaveTranscriptFile")
+            .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(Transcripts.MaxUploadSize))
+            .Produces<TranscriptFileDto>();
+
         // The agent starts a process in its project's environment: it stays there, and starts again after every change.
         daemon.MapPost("/sessions/{id:guid}/environment/processes", async (Guid id, EnvironmentProcessInput input, HttpContext http, WorkerService workers, CancellationToken ct) =>
                 Results.Ok(await workers.SetEnvironmentProcess(WorkerTokenHandler.GetWorkerId(http.User), id, input.Name, input.Command, input.Directory, ct)))

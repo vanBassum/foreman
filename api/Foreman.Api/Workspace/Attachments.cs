@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Foreman.Api.Data;
+using Foreman.Api.Storage;
 
 namespace Foreman.Api.Workspace;
 
@@ -29,7 +30,8 @@ public sealed record AttachmentFile(AttachmentDto Attachment, byte[] Data);
 /// the message by their ids. Until then an upload is its uploader's alone and
 /// goes after <see cref="PendingLifetime"/>; once sent, everyone in the project
 /// sees it, and the worker that runs the session gets it in the session's
-/// folder. Kept in the database: no volume to set up, gone with the session.
+/// folder. The bytes are kept in the object store when there is one (MinIO),
+/// else in the database; the record is gone with the session.
 /// </summary>
 public static partial class Attachments
 {
@@ -124,6 +126,41 @@ public static partial class Attachments
 
     public static AttachmentDto ToDto(Attachment a) => new(a.Id, a.Name, a.ContentType, a.Size, a.IsImage);
 
+    public static string BlobKeyOf(Attachment a) => $"projects/{a.ProjectId}/attachments/{a.Id}";
+
+    /// <summary>
+    /// Stores the bytes of a new attachment: in the object store when there
+    /// is one, else in the database, saved with the attachment.
+    /// </summary>
+    public static async Task StoreData(ForemanDbContext db, IObjectStore? objects, Attachment attachment, byte[] data, CancellationToken ct)
+    {
+        if (objects is null)
+        {
+            db.AttachmentContents.Add(new AttachmentContent { AttachmentId = attachment.Id, Data = data });
+            return;
+        }
+        var key = BlobKeyOf(attachment);
+        using var content = new MemoryStream(data, writable: false);
+        await objects.Put(key, content, data.Length, "application/octet-stream", ct);
+        attachment.BlobKey = key;
+    }
+
+    /// <summary>
+    /// The bytes of an attachment: from the object store when they were put
+    /// there, else, or when the store lost them, from the database.
+    /// </summary>
+    public static async Task<byte[]> ReadData(ForemanDbContext db, IObjectStore? objects, Attachment attachment, CancellationToken ct)
+    {
+        if (attachment.BlobKey is not null)
+        {
+            if (objects is null) throw WorkspaceException.ObjectStoreUnavailable();
+            await using var stream = await objects.Open(attachment.BlobKey, ct);
+            if (stream is not null) return await ReadLimited(stream, ct);
+        }
+        return await db.AttachmentContents.Where(c => c.AttachmentId == attachment.Id).Select(c => c.Data).SingleOrDefaultAsync(ct)
+            ?? throw WorkspaceException.NotFound("attachment_content");
+    }
+
     /// <summary>The daemon's folder for a session's files (SessionAttachments.FolderName).</summary>
     public const string WorkerFolderName = ".attachments";
 
@@ -183,8 +220,8 @@ public sealed partial class WorkspaceService
             Sha256 = SHA256.HashData(data),
             CreatedAt = now,
         };
+        await Attachments.StoreData(db, objects, attachment, data, ct);
         db.Attachments.Add(attachment);
-        db.AttachmentContents.Add(new AttachmentContent { AttachmentId = attachment.Id, Data = data });
         await db.SaveChangesAsync(ct);
         return Attachments.ToDto(attachment);
     }
@@ -200,8 +237,7 @@ public sealed partial class WorkspaceService
             .Where(a => a.Id == id && projects.Contains(a.ProjectId) && (a.MessageId != null || a.UploadedByUserId == acting.UserId))
             .SingleOrDefaultAsync(ct)
             ?? throw WorkspaceException.NotFound("attachment");
-        var data = await db.AttachmentContents.Where(c => c.AttachmentId == id).Select(c => c.Data).SingleAsync(ct);
-        return new AttachmentFile(Attachments.ToDto(attachment), data);
+        return new AttachmentFile(Attachments.ToDto(attachment), await Attachments.ReadData(db, objects, attachment, ct));
     }
 
     /// <summary>Takes back an upload not sent yet (removed before sending).</summary>

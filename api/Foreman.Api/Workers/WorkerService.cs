@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
 using Foreman.Api.Mcp;
+using Foreman.Api.Storage;
 using Foreman.Api.Workspace;
 
 namespace Foreman.Api.Workers;
@@ -92,7 +93,8 @@ public sealed record PollResultDto(
 /// Pairing daemons with their owner, and the daemon's side of a session: taking
 /// queued sessions up, writing the agent's messages, and finishing a turn.
 /// </summary>
-public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit, EnvironmentStore environments, WorkerSlots slots)
+public sealed partial class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit, EnvironmentStore environments, WorkerSlots slots,
+    IObjectStore? objects = null)
 {
     public static readonly TimeSpan PairingLifetime = TimeSpan.FromMinutes(10);
     public const int PairingPollSeconds = 3;
@@ -234,11 +236,12 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
     /// <paramref name="capacity"/>. The rest stay queued. A lower limit lets
     /// running sessions finish; a higher one takes more at this poll.
     /// </summary>
-    /// <param name="features">What the daemon can do (<see cref="AttachmentsFeature"/>); an older one says nothing.</param>
+    /// <param name="features">What the daemon can do (<see cref="AttachmentsFeature"/>, <see cref="TranscriptsFeature"/>); an older one says nothing.</param>
     public async Task<PollResultDto> Poll(Guid workerId, int capacity, IReadOnlyCollection<Guid> running, CancellationToken ct,
         IReadOnlyCollection<string>? features = null)
     {
         var attachments = features?.Contains(AttachmentsFeature) == true;
+        var transcripts = features?.Contains(TranscriptsFeature) == true;
         var now = Now;
         var runningIds = running.ToList();
         var reported = Math.Clamp(capacity, 0, MaxCapacity);
@@ -285,7 +288,7 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                     .SetProperty(s => s.UpdatedAt, now), ct);
             if (taken != 1) continue;
             slots.Took(workerId, candidate.Id);
-            jobs.Add(await Job(candidate.Id, attachments, ct));
+            jobs.Add(await Job(workerId, candidate.Id, attachments, transcripts, ct));
         }
         await transaction.CommitAsync(ct);
         return new PollResultDto(worker.Id, worker.Name, jobs);
@@ -306,7 +309,8 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                 && (p.OwnerUserId == ownerUserId || p.Members.Any(m => m.UserId == ownerUserId))));
 
     /// <param name="attachments">Whether the daemon receives attachments; an older one gets their names in the text instead, so the agent knows.</param>
-    private async Task<WorkerJobDto> Job(Guid sessionId, bool attachments, CancellationToken ct)
+    /// <param name="transcripts">Whether the daemon gets the agent's conversation back from Foreman when it is not on the worker.</param>
+    private async Task<WorkerJobDto> Job(Guid workerId, Guid sessionId, bool attachments, bool transcripts, CancellationToken ct)
     {
         var session = await db.AgentSessions.AsNoTracking().SingleAsync(s => s.Id == sessionId, ct);
         var project = await db.Projects.AsNoTracking().Include(p => p.Repositories).SingleAsync(p => p.Id == session.ProjectId, ct);
@@ -344,12 +348,17 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                 $"{m.Text}\n\n[Attached in Foreman, but this worker is too old to receive files: {names}. Ask the person to update the worker.]".TrimStart());
         }
 
+        // The conversation is on the worker with the session's folder. Another
+        // worker gets it back from what was kept of it (TranscriptsFeature); an
+        // older daemon could not, and starts a new conversation as before.
+        var agentSessionId = checkout?.WorkerId == workerId || transcripts ? session.AgentSessionId : null;
+
         return new WorkerJobDto(
             session.Id,
             project.Name,
             project.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList(),
             checkout,
-            session.AgentSessionId,
+            agentSessionId,
             messages.Select(ToJob).ToList(),
             session.Title,
             project.Id,
@@ -370,7 +379,7 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
                     && (s.Status == AgentSessionStatus.Running || s.Status == AgentSessionStatus.Waiting)))
             .SingleOrDefaultAsync(ct)
             ?? throw WorkspaceException.NotFound("attachment");
-        var data = await db.AttachmentContents.Where(c => c.AttachmentId == attachmentId).Select(c => c.Data).SingleAsync(ct);
+        var data = await Attachments.ReadData(db, objects, attachment, ct);
         return new AttachmentFile(Attachments.ToDto(attachment), data);
     }
 

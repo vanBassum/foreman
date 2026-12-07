@@ -8,6 +8,7 @@ using Foreman.Api.Endpoints;
 using Foreman.Api.Forwarding;
 using Foreman.Api.Mcp;
 using Foreman.Api.Security;
+using Foreman.Api.Storage;
 using Foreman.Api.Workers;
 using Foreman.Api.Workspace;
 
@@ -30,6 +31,7 @@ builder.Services.AddScoped<WorkspaceService>();
 builder.Services.AddSingleton<UploadLinks>();
 builder.Services.AddSingleton<IAttachmentFetcher, SafeHttpFetcher>();
 builder.Services.AddScoped<EnvironmentStore>();
+builder.Services.AddForemanObjectStore(config);
 builder.Services.AddForemanWorkers();
 builder.Services.AddForemanForwarding(config);
 builder.Services.ConfigureHttpJsonOptions(o =>
@@ -73,6 +75,7 @@ app.MapAuthEndpoints();
 app.MapUserEndpoints();
 app.MapWorkspaceEndpoints();
 app.MapAttachmentEndpoints();
+app.MapTranscriptEndpoints();
 app.MapWorkerEndpoints();
 app.MapForwardingEndpoints();
 app.MapForemanMcp();
