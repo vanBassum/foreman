@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Foreman.Api.Auth;
 using Foreman.Api.Data;
 using Foreman.Api.Mcp;
+using Foreman.Api.Storage;
 using Foreman.Api.Workers;
 
 namespace Foreman.Api.Workspace;
@@ -141,6 +142,10 @@ public sealed class WorkspaceException(int status, string code, string? detail =
     public static WorkspaceException Conflict(string code, string? detail = null) =>
         new(StatusCodes.Status409Conflict, code, detail);
 
+    /// <summary>Stored in the object store, which this API has not been configured with.</summary>
+    public static WorkspaceException ObjectStoreUnavailable() =>
+        new(StatusCodes.Status503ServiceUnavailable, "object_store_unavailable");
+
     /// <summary>Seen, but not the user's to change: only a project's owner manages it.</summary>
     public static WorkspaceException OwnerOnly() =>
         new(StatusCodes.Status403Forbidden, "owner_only");
@@ -180,7 +185,8 @@ public sealed partial class WorkspaceService(
     Forwarding.Forwarding forwarding,
     SessionStops stops,
     EnvironmentStore environments,
-    WorkerSlots slots)
+    WorkerSlots slots,
+    IObjectStore? objects = null)
 {
     /// <summary>A worker counts as online this long after its last sign of life.</summary>
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(60);
@@ -526,7 +532,9 @@ public sealed partial class WorkspaceService(
     /// <summary>
     /// Sessions of the project on these workers lose them, and their folders
     /// there: a new message queues them for another worker. One that was
-    /// running fails. Folders no session uses any more are forgotten.
+    /// running fails. Folders no session uses any more are forgotten. The
+    /// agent's conversation goes on on the other worker when Foreman kept it
+    /// (Transcripts); else that worker starts a new one.
     /// </summary>
     private async Task Release(Guid projectId, List<Guid> workerIds, Guid? keepStartedBy, CancellationToken ct)
     {
@@ -536,7 +544,8 @@ public sealed partial class WorkspaceService(
         await sessions.ExecuteUpdateAsync(u => u
             .SetProperty(s => s.WorkerId, (Guid?)null)
             .SetProperty(s => s.CheckoutId, (Guid?)null)
-            .SetProperty(s => s.AgentSessionId, (string?)null)
+            .SetProperty(s => s.AgentSessionId, s => db.SessionTranscriptFiles.Any(f =>
+                f.SessionId == s.Id && f.AgentSessionId == s.AgentSessionId && f.Path == s.AgentSessionId + ".jsonl") ? s.AgentSessionId : null)
             .SetProperty(s => s.Status, s => s.Status == AgentSessionStatus.Running ? AgentSessionStatus.Failed : s.Status), ct);
         await db.Checkouts
             .Where(c => c.ProjectId == projectId && workerIds.Contains(c.WorkerId) && !db.AgentSessions.Any(s => s.CheckoutId == c.Id))
@@ -661,7 +670,8 @@ public sealed partial class WorkspaceService(
     /// <summary>
     /// Removes the worker: its token stops working at once. Its sessions stay;
     /// their working folders on it are gone for Foreman, so a new message starts
-    /// them over elsewhere.
+    /// them over elsewhere: with the agent's conversation when Foreman kept it
+    /// (Transcripts), else with a new one.
     /// </summary>
     public async Task DeleteWorker(Acting acting, Guid id, CancellationToken ct)
     {
@@ -669,7 +679,8 @@ public sealed partial class WorkspaceService(
             ?? throw WorkspaceException.NotFound("worker");
         await db.AgentSessions.Where(s => s.WorkerId == id)
             .ExecuteUpdateAsync(u => u
-                .SetProperty(s => s.AgentSessionId, (string?)null)
+                .SetProperty(s => s.AgentSessionId, s => db.SessionTranscriptFiles.Any(f =>
+                    f.SessionId == s.Id && f.AgentSessionId == s.AgentSessionId && f.Path == s.AgentSessionId + ".jsonl") ? s.AgentSessionId : null)
                 .SetProperty(s => s.Status, s => s.Status == AgentSessionStatus.Running ? AgentSessionStatus.Failed : s.Status), ct);
         db.Workers.Remove(worker);
         audit.Add(AuditTypes.WorkerRemoved, acting.UserId, detail: $"worker={worker.Id} name={worker.Name}");

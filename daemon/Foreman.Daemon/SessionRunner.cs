@@ -7,6 +7,7 @@ namespace Foreman.Daemon;
 /// to Claude Code, pass on what it says and does, and report the turn over.
 /// </summary>
 public sealed class SessionRunner(DaemonOptions options, ForemanClient client, SessionFolders folders, SessionAttachments attachments,
+    SessionTranscripts transcripts,
     AgentToolServer tools, UsageMonitor usage, ILogger<SessionRunner> logger)
 {
     private const int ErrorTailLength = 2000;
@@ -34,8 +35,12 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
             }
 
             var files = await attachments.Save(job, folder, ct);
-            var (failed, error, transcript) = await RunClaude(job, folder, branch, files, ct, stop);
+            // Without the conversation here (it ran on another worker, or is gone), and none in Foreman: a new one.
+            var resume = job.AgentSessionId is { } id && await transcripts.Restore(job.SessionId, id, folder, ct) ? id : null;
+            var (failed, error, transcript) = await RunClaude(job, folder, branch, files, resume, ct, stop);
             var stopped = stop.IsCancellationRequested;
+            // Before the turn is reported over: after that, Foreman no longer takes the files from this worker.
+            await transcripts.Keep(job.SessionId, transcript.SessionId ?? resume, folder, ct);
             await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed && !stopped, stopped ? null : error, ct,
                 transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage, stopped);
         }
@@ -56,7 +61,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
     }
 
     private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch,
-        IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>> files, CancellationToken ct,
+        IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>> files, string? resume, CancellationToken ct,
         CancellationToken stop)
     {
         var arguments = new List<string>
@@ -65,14 +70,14 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
             "--output-format", "stream-json",
             "--verbose",
             "--permission-mode", options.Claude.PermissionMode,
-            "--append-system-prompt", Context(job, branch),
+            "--append-system-prompt", Context(job, branch, conversationLost: job.AgentSessionId is not null && resume is null),
         };
         // The session's model; the daemon's own setting only for a Foreman that does not send one.
         var model = !string.IsNullOrWhiteSpace(job.Model) ? job.Model : options.Claude.Model;
         if (!string.IsNullOrWhiteSpace(model)) arguments.AddRange(["--model", model]);
         // Wins over the effortLevel of the machine's Claude Code settings.
         if (!string.IsNullOrWhiteSpace(job.Effort)) arguments.AddRange(["--effort", job.Effort]);
-        if (job.AgentSessionId is { } resume) arguments.AddRange(["--resume", resume]);
+        if (resume is not null) arguments.AddRange(["--resume", resume]);
         // The session's long-running processes, through the daemon's own MCP server.
         using var turnTools = tools.Open(new AgentTurn(job.SessionId, job.Project, folder));
         arguments.AddRange(["--mcp-config", turnTools.ConfigPath]);
@@ -146,7 +151,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
     }
 
     /// <summary>Where the agent is, for its system prompt.</summary>
-    internal static string Context(Job job, string branch)
+    internal static string Context(Job job, string branch, bool conversationLost = false)
     {
         var context = new StringBuilder()
             .Append($"You work in a Foreman session of the project \"{job.ProjectName}\". ")
@@ -173,6 +178,9 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         if (job.Title is { Length: > 0 } title)
             context.Append($" The session's title is \"{title}\". When the work has clearly moved on from what it says (a quick question that grew into a feature, say), ")
                 .Append("give the session a short new title with set_session_title.");
+        if (conversationLost)
+            context.Append(" This session had an earlier conversation that could not be restored on this worker: you start without it. ")
+                .Append("Look at the repositories and their git history for what was done, and say so if the person refers to something you do not know.");
         return context.ToString();
     }
 }

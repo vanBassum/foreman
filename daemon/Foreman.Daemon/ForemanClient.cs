@@ -28,6 +28,9 @@ public sealed record Checkout(Guid Id, Guid ProjectId, Guid WorkerId, string Bra
 /// <summary>A file that came with a message; <see cref="Sha256"/> in hex, to check the download against.</summary>
 public sealed record JobAttachment(Guid Id, string Name, string ContentType, long Size, bool Image, string Sha256);
 
+/// <summary>A file of the agent's conversation as Foreman keeps it; size and <see cref="Sha256"/> (hex) uncompressed.</summary>
+public sealed record TranscriptFile(string Path, long Size, string Sha256);
+
 public sealed record JobMessage(long Id, string From, string Text, IReadOnlyList<JobAttachment>? Attachments = null);
 
 public sealed record Job(
@@ -138,8 +141,54 @@ public sealed class ForemanClient(HttpClient http)
         IReadOnlyList<EnvironmentReport>? environments = null) =>
         Send<PollResult>(HttpMethod.Post, "/api/worker/poll", new { capacity, running, processes, usage, features = Features, environments }, ct);
 
-    /// <summary>What this daemon can do, so Foreman sends what it can take: files with messages.</summary>
-    public static readonly string[] Features = ["attachments"];
+    /// <summary>
+    /// What this daemon can do, so Foreman sends what it can take: files with
+    /// messages, and the conversation of a session that ran on another worker.
+    /// </summary>
+    public static readonly string[] Features = ["attachments", "transcripts"];
+
+    private static string TranscriptPath(Guid sessionId, string agentSessionId) =>
+        $"/api/worker/sessions/{sessionId}/transcripts/{Uri.EscapeDataString(agentSessionId)}";
+
+    /// <summary>What Foreman keeps of the agent's conversation (see <see cref="SessionTranscripts"/>).</summary>
+    public Task<List<TranscriptFile>> TranscriptFiles(Guid sessionId, string agentSessionId, CancellationToken ct) =>
+        Send<List<TranscriptFile>>(HttpMethod.Get, TranscriptPath(sessionId, agentSessionId), body: null, ct);
+
+    /// <summary>Writes a file of the conversation, uncompressed, to the stream; more than <paramref name="max"/> bytes is refused.</summary>
+    public async Task DownloadTranscriptFile(Guid sessionId, string agentSessionId, string path, Stream into, long max, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{TranscriptPath(sessionId, agentSessionId)}/file?path={Uri.EscapeDataString(path)}");
+        if (Token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        if (response.StatusCode == HttpStatusCode.Unauthorized && Token is not null) throw new UnpairedException();
+        if (!response.IsSuccessStatusCode) throw new HttpRequestException($"GET transcript file: {(int)response.StatusCode}", null, response.StatusCode);
+        await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
+        await using var gzip = new System.IO.Compression.GZipStream(body, System.IO.Compression.CompressionMode.Decompress);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await gzip.ReadAsync(buffer, timeout.Token)) > 0)
+        {
+            if ((total += read) > max) throw new InvalidDataException("larger than a worker takes");
+            await into.WriteAsync(buffer.AsMemory(0, read), timeout.Token);
+        }
+    }
+
+    /// <summary>Keeps a file of the conversation, gzipped, in place of what Foreman had of it.</summary>
+    public async Task UploadTranscriptFile(Guid sessionId, string agentSessionId, string path, Stream gzipped, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{TranscriptPath(sessionId, agentSessionId)}/file?path={Uri.EscapeDataString(path)}")
+        {
+            Content = new StreamContent(gzipped) { Headers = { ContentType = new MediaTypeHeaderValue("application/gzip") } },
+        };
+        if (Token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        using var response = await http.SendAsync(request, ct);
+        if (response.StatusCode == HttpStatusCode.Unauthorized && Token is not null) throw new UnpairedException();
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"PUT transcript file: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync(ct)}", null, response.StatusCode);
+    }
 
     /// <summary>Writes a file of a message of a session this worker runs to the stream; more than <paramref name="max"/> bytes is refused.</summary>
     public async Task DownloadAttachment(Guid attachmentId, Stream into, long max, CancellationToken ct)
@@ -203,9 +252,9 @@ public sealed class ForemanClient(HttpClient http)
         await body.CopyToAsync(into, timeout.Token);
     }
 
-    private async Task<T> Send<T>(HttpMethod method, string path, object body, CancellationToken ct)
+    private async Task<T> Send<T>(HttpMethod method, string path, object? body, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(method, path) { Content = JsonContent.Create(body, options: Json) };
+        using var request = new HttpRequestMessage(method, path) { Content = body is null ? null : JsonContent.Create(body, options: Json) };
         if (Token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         using var response = await http.SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.Unauthorized && Token is not null) throw new UnpairedException();

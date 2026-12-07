@@ -28,6 +28,7 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<Goal> Goals => Set<Goal>();
     public DbSet<Attachment> Attachments => Set<Attachment>();
     public DbSet<AttachmentContent> AttachmentContents => Set<AttachmentContent>();
+    public DbSet<SessionTranscriptFile> SessionTranscriptFiles => Set<SessionTranscriptFile>();
     public DbSet<ProjectEnvironment> ProjectEnvironments => Set<ProjectEnvironment>();
     public DbSet<EnvironmentProcess> EnvironmentProcesses => Set<EnvironmentProcess>();
 
@@ -239,6 +240,7 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             e.Property(a => a.ContentType).HasMaxLength(Attachment.ContentTypeMaxLength);
             e.Property(a => a.UploadedByClient).HasMaxLength(McpClient.NameMaxLength);
             e.Property(a => a.Sha256).HasMaxLength(32);
+            e.Property(a => a.BlobKey).HasMaxLength(BlobKeyMaxLength);
             e.HasIndex(a => a.MessageId);
             e.HasIndex(a => new { a.UploadedByUserId, a.MessageId });
             // Gone with the project, and with the session (its messages take theirs along).
@@ -253,5 +255,19 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             e.HasKey(c => c.AttachmentId);
             e.HasOne<Attachment>().WithOne().HasForeignKey<AttachmentContent>(c => c.AttachmentId).OnDelete(DeleteBehavior.Cascade);
         });
+
+        b.Entity<SessionTranscriptFile>(e =>
+        {
+            e.Property(f => f.AgentSessionId).HasMaxLength(Transcripts.AgentSessionIdMaxLength);
+            e.Property(f => f.Path).HasMaxLength(SessionTranscriptFile.PathMaxLength);
+            e.Property(f => f.Sha256).HasMaxLength(32);
+            e.Property(f => f.BlobKey).HasMaxLength(BlobKeyMaxLength);
+            e.HasIndex(f => new { f.SessionId, f.AgentSessionId, f.Path }).IsUnique();
+            // Gone with the session. Its objects stay in the store: nothing deletes there.
+            e.HasOne<AgentSession>().WithMany().HasForeignKey(f => f.SessionId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Worker>().WithMany().HasForeignKey(f => f.WorkerId).OnDelete(DeleteBehavior.SetNull);
+        });
     }
+
+    public const int BlobKeyMaxLength = 500;
 }
