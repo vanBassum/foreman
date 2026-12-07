@@ -46,6 +46,16 @@ public static class Processes
         return info;
     }
 
+    public const string ClaudeConfigDirectoryVariable = "CLAUDE_CONFIG_DIR";
+
+    /// <summary>Claude Code, with its own folder (sign-in, settings, conversations) when the daemon has one set.</summary>
+    public static ProcessStartInfo ClaudeStartInfo(ClaudeOptions claude, IEnumerable<string> arguments, string workingDirectory)
+    {
+        var info = StartInfo(claude.Command, arguments, workingDirectory);
+        if (claude.ConfigDirectory is { } folder) info.Environment[ClaudeConfigDirectoryVariable] = folder;
+        return info;
+    }
+
     private static string Resolve(string command)
     {
         if (Path.IsPathRooted(command) || command.Contains('/') || command.Contains('\\')) return command;

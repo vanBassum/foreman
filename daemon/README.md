@@ -1,6 +1,6 @@
 # Foreman daemon
 
-A headless development worker. It pairs with one Foreman account, then takes that account's queued sessions and runs [Claude Code](https://docs.claude.com/en/docs/claude-code) for each of them in its work directory. Everything after the first start is done in Foreman's web UI or over MCP.
+A headless development worker. It pairs with one Foreman account (one per instance, see "Several workers on one machine"), then takes that account's queued sessions and runs [Claude Code](https://docs.claude.com/en/docs/claude-code) for each of them in its work directory. Everything after the first start is done in Foreman's web UI or over MCP.
 
 ## Download
 
@@ -44,8 +44,9 @@ Section `Foreman` in `appsettings.json`, environment variables (`Foreman__ApiUrl
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `ApiUrl` | (required) | Foreman's address, the origin of the UI |
-| `WorkDirectory` | `~/foreman-work` | The one folder Foreman works in. Do your own manual work elsewhere |
-| `Name` | machine name | Proposed name when pairing |
+| `Instance` | (none) | A name for this worker when the machine runs more than one; see "Several workers on one machine" |
+| `WorkDirectory` | `~/foreman-work` (`~/foreman-work-<Instance>`) | The one folder Foreman works in. Do your own manual work elsewhere. One worker per folder: a second is refused |
+| `Name` | machine name (`<machine>-<Instance>`) | Proposed name when pairing |
 | `Capacity` | `2` | Sessions at once, unless the worker's owner set a limit in Foreman (**Settings → Workers**): that one holds then |
 | `OpenBrowser` | `true` | Open the pairing link in a local browser |
 | `ForwardApps` | `true` | Let the worker's owner open apps on this machine's localhost through Foreman |
@@ -53,6 +54,33 @@ Section `Foreman` in `appsettings.json`, environment variables (`Foreman__ApiUrl
 | `Claude:Command` | `claude` | Claude Code on the PATH, or a full path |
 | `Claude:PermissionMode` | `bypassPermissions` | See below |
 | `Claude:Model` | Claude Code's default | e.g. `sonnet`; only for a Foreman that does not choose the session's model (Foreman does: see below) |
+| `Claude:ConfigDirectory` | as started (`~/.claude`, or `CLAUDE_CONFIG_DIR`); for an instance `%APPDATA%\Foreman\instances\<Instance>\claude` | Claude Code's own folder (`CLAUDE_CONFIG_DIR`): its sign-in, settings and conversations |
+
+## Several workers on one machine
+
+One machine can run a worker for each Foreman account, e.g. one for work and one for home. Give each its own name with `--Foreman:Instance`:
+
+```powershell
+.\foreman-worker.exe --Foreman:Instance=work --Foreman:ApiUrl=https://foreman.example.nl
+.\foreman-worker.exe --Foreman:Instance=home --Foreman:ApiUrl=https://foreman.example.nl
+```
+
+Started without `Instance`, a worker is the machine's one worker, as before: nothing about it changes. A named instance keeps its own:
+
+- **Remembered settings**: `%APPDATA%\Foreman\instances\<Instance>\worker.json` (`~/.config/Foreman/instances/…` on Linux and macOS) instead of `%APPDATA%\Foreman\worker.json`. The instance's name itself is not remembered: give it at every start (or as `Foreman__Instance` in the service's environment).
+- **Work directory**, and with it its token (`.foreman/credentials.json`), repositories, sessions, environments and usage readings: `~/foreman-work-<Instance>` unless `WorkDirectory` says otherwise. Two workers never share a work directory: each holds `.foreman/worker.lock` while it runs, and a second one in the same folder stops at once with a message.
+- **Worker name**: `<machine>-<Instance>`, so the two are told apart under **Settings → Workers**.
+- **Claude Code folder**: `CLAUDE_CONFIG_DIR` points at `%APPDATA%\Foreman\instances\<Instance>\claude` for every Claude Code the worker starts, so each instance can use another Claude account. Sign in there once, interactively: `$env:CLAUDE_CONFIG_DIR="$env:APPDATA\Foreman\instances\work\claude"; claude` (Linux and macOS: `CLAUDE_CONFIG_DIR=~/.config/Foreman/instances/work/claude claude`). Until then the worker warns at start, and its turns fail. To share the machine's usual sign-in instead, give `--Foreman:Claude:ConfigDirectory=%USERPROFILE%\.claude` (`%HOME%/.claude` elsewhere; the worker expands the variable); a `CLAUDE_CONFIG_DIR` the worker was started with is used as well. Everything else Claude Code keeps in that folder is the instance's own too: user settings, MCP servers and plugins added with `claude` itself, the user `CLAUDE.md`, and the conversations of its sessions (which is where `--resume` finds them). The tools the daemon gives each turn (`--mcp-config`) do not depend on it.
+- **Windows service**: give each its own service name with `sc create`, and pass `--Foreman:Instance` in its arguments.
+
+The instances may run from the same file: an update is put in place by one of them at a time (`foreman-worker.exe.updating` is the lock), and the others find the new version already there and only restart (see "Updates"). A copy of the file per instance works as well.
+
+What instances do **not** keep apart:
+
+- **Localhost ports.** The dev servers of every instance listen on the same machine. Two that want the same port (both on 5173) collide: the second fails to start or picks another port, whatever the tool does. Nothing coordinates ports between instances, nor between the environment and sessions of one instance.
+- **Apps through Foreman.** A worker's tunnel forwards to `localhost:<port>` of the machine, not of the instance: the owner of either worker can open what the other instance's processes serve, when they know the port.
+- **The operating system.** Instances under the same OS user can read each other's files: work directories, tokens, Claude sign-ins. With `bypassPermissions` (see below) an agent can do that too, so a session of one account can reach the other account's token and repositories. On Windows `credentials.json` gets no ACL of its own; it has what its folder gives (on Linux and macOS it is `0600`, which does not help against the same user). For real separation, run each instance under its own OS user (or VM or container); that also separates `%APPDATA%`, `~/.claude` and the SSH keys and credential helpers git uses.
+- **Git and other tools.** `git` (SSH keys, credential helper, `~/.gitconfig`), `npm`, `dotnet` and the rest use the OS user's own settings for every instance.
 
 ## What it does
 
@@ -78,6 +106,7 @@ A downloaded worker keeps itself at the version Foreman serves (`GET /api/worker
 - It then downloads the build for its platform next to its own file (`foreman-worker.exe.new`), checks its SHA-256 against what Foreman said, renames the running file to `foreman-worker.exe.old` and puts the new one in its place. It stops, and starts the new file with the same arguments in the same console. The new version removes the `.old` file.
 - Run as a Windows service or under systemd, it does not start the new file itself: it exits with code 1 and leaves that to the service manager. Configure it to restart the worker on failure (systemd `Restart=on-failure`; for a Windows service, the recovery options with "Enable actions for stops with errors").
 - A failed update (Foreman away, a wrong checksum) changes nothing: the running version stays, and it tries again at the next check.
+- Several instances started from the same file swap it one at a time: whoever holds `foreman-worker.exe.updating` downloads and swaps; another one that finds the file busy tries again at its next check. One that finds the new version in place already (by its SHA-256) does not download it but only restarts, once it is idle itself. Until then it runs on from the `.old` file; on Windows that file cannot be removed while it runs, so a further update waits until every instance has restarted.
 - A build from the source (`dotnet run`, version `dev`) never updates itself, nor does a worker started with `--Foreman:AutoUpdate=false`.
 
 ## Permissions: read this

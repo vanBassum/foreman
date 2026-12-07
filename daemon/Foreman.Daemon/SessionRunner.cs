@@ -78,7 +78,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         arguments.AddRange(["--mcp-config", turnTools.ConfigPath]);
 
         logger.LogInformation("Session {Session}: Claude Code in {Folder}", job.SessionId, folder);
-        var startInfo = Processes.StartInfo(options.Claude.Command, arguments, folder);
+        var startInfo = Processes.ClaudeStartInfo(options.Claude, arguments, folder);
         // Claude Code compacts the conversation before it grows past this; the variable wins over any settings file.
         if (job.ContextLimit is int limit and > 0) startInfo.Environment[AutoCompactWindowVariable] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
         using var process = System.Diagnostics.Process.Start(startInfo)

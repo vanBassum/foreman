@@ -105,18 +105,26 @@ public sealed class Updater(DaemonOptions options, ForemanClient client, IHostAp
         var next = exe + ".new";
         var old = exe + ".old";
 
+        // Other workers on this machine may run from the same file (instances): one at a time swaps it.
+        using var updating = TryLockUpdate(exe)
+            ?? throw new InvalidOperationException("another worker started from this file is updating it");
+        if (await HasHash(exe, file.Sha256, ct))
+        {
+            // Such a worker put this version in place already; this one still runs the old one (from .old).
+            _replacedWith = exe;
+            logger.LogInformation("Worker {Version} is in place already; restarting.", version);
+            lifetime.StopApplication();
+            return;
+        }
+
         logger.LogInformation("Downloading worker {Version} for {Rid}...", version, file.Rid);
         await using (var stream = File.Create(next))
             await client.Download(file.Url, stream, ct);
 
-        await using (var stream = File.OpenRead(next))
+        if (!await HasHash(next, file.Sha256, ct))
         {
-            var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct));
-            if (!hash.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                File.Delete(next);
-                throw new InvalidOperationException($"the download's SHA-256 is {hash}, Foreman said {file.Sha256}");
-            }
+            File.Delete(next);
+            throw new InvalidOperationException($"the download's SHA-256 is not the {file.Sha256} Foreman said");
         }
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(next, File.GetUnixFileMode(exe));
 
@@ -136,6 +144,30 @@ public sealed class Updater(DaemonOptions options, ForemanClient client, IHostAp
         _replacedWith = exe;
         logger.LogInformation("Worker {Version} is in place; restarting.", version);
         lifetime.StopApplication();
+    }
+
+    internal static async Task<bool> HasHash(string path, string sha256, CancellationToken ct)
+    {
+        await using var stream = File.OpenRead(path);
+        var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct));
+        return hash.Equals(sha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The right to swap the worker's file, held while the stream is open, or
+    /// null while another process holds it. The lock file stays: deleting it on
+    /// close would let a waiting process lock a file that is no longer there.
+    /// </summary>
+    internal static FileStream? TryLockUpdate(string exe)
+    {
+        try
+        {
+            return new FileStream(exe + ".updating", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

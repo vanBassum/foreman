@@ -261,7 +261,7 @@ public sealed class UsageMonitor(DaemonOptions options, ILogger<UsageMonitor> lo
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(CheckTimeout);
             Directory.CreateDirectory(options.StateDirectory);
-            using var process = System.Diagnostics.Process.Start(Processes.StartInfo(options.Claude.Command,
+            using var process = System.Diagnostics.Process.Start(Processes.ClaudeStartInfo(options.Claude,
                 [
                     "-p", "--output-format", "stream-json", "--verbose",
                     // Nothing to keep, and no MCP servers to start for a local command.
