@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Foreman.Api.Data;
 using Foreman.Api.Forwarding;
 using Foreman.Api.Mcp;
+using Foreman.Api.Workers;
 
 namespace Foreman.Api.Tests;
 
@@ -167,6 +168,82 @@ public sealed class ForwardingTests : IDisposable
         Assert.Equal($"5173 POST /hello?x=1 cookie=seen=1 host=5173-{worker:N}.foreman.test body=hi", await response.Content.ReadAsStringAsync());
         Assert.Equal("theme=dark; Path=/", Assert.Single(response.Headers.GetValues("Set-Cookie")));
         Assert.Equal([$"{App(worker)}/next", "https://example.com/elsewhere"], response.Headers.GetValues("Location"));
+    }
+
+    /// <summary>The Location headers of one response whose app redirects to <paramref name="locations"/>, as the browser gets them.</summary>
+    private async Task<IEnumerable<string>> Relocated(Guid worker, string access, params string[] locations)
+    {
+        await Daemon(worker, async (mux, open, frames) =>
+        {
+            while (await TunnelMux.Next(frames, CancellationToken.None) is { Kind: not FrameKind.End }) { }
+            await mux.SendJson(open.Stream, FrameKind.Head,
+                new ResponseHead(302, locations.Select(l => new[] { "Location", l }).ToList()), CancellationToken.None);
+            await mux.Send(open.Stream, FrameKind.End, CancellationToken.None);
+        });
+        var response = await Get($"{App(worker)}/", appCookie: access);
+        Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+        return response.Headers.GetValues("Location");
+    }
+
+    [Fact]
+    public async Task A_redirect_to_another_localhost_port_goes_to_that_apps_host()
+    {
+        var (ann, worker) = await Owner();
+        var access = await Access(ann, worker);
+
+        var locations = await Relocated(worker, access,
+            "http://localhost:3000/login?next=%2F",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080#top",
+            "HTTP://LOCALHOST:5173/same",
+            // Not a localhost port of this worker: as they were.
+            "http://localhost:3000.evil.example/",
+            "http://localhost:3000@evil.example/",
+            "http://localhost:70000/",
+            "http://localhost/",
+            "https://localhost:3000/",
+            "/relative");
+
+        Assert.Equal(
+        [
+            $"{App(worker, 3000)}/login?next=%2F",
+            App(worker, 8080),
+            $"{App(worker, 8080)}#top",
+            $"{App(worker)}/same",
+            "http://localhost:3000.evil.example/",
+            "http://localhost:3000@evil.example/",
+            "http://localhost:70000/",
+            "http://localhost/",
+            "https://localhost:3000/",
+            "/relative",
+        ], locations);
+    }
+
+    [Fact]
+    public async Task A_member_is_redirected_only_to_ports_they_may_open()
+    {
+        var (_, worker) = await Owner();
+        var bob = await _factory.CreateUser("bob@example.com");
+        var project = Guid.CreateVersion7();
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ForemanDbContext>();
+            var ann = db.Workers.Single(w => w.Id == worker).OwnerUserId;
+            db.Projects.Add(new Project { Id = project, OwnerUserId = ann, Name = "Game", CreatedAt = DateTime.UtcNow });
+            db.ProjectMembers.Add(new ProjectMember { ProjectId = project, UserId = bob.Id, AddedAt = DateTime.UtcNow });
+            db.ProjectWorkers.Add(new ProjectWorker { ProjectId = project, WorkerId = worker, LentAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        _factory.Services.GetRequiredService<WorkerProcesses>().Reported(worker,
+        [
+            new ProcessReportInput(Guid.NewGuid(), null, "game", "npm run dev", ".", ProcessStatus.Running, null, [5173, 8080], [], project),
+        ]);
+        var access = await Access(await _factory.SignIn(bob), worker);
+
+        var locations = await Relocated(worker, access, "http://localhost:8080/auth", "http://localhost:22/");
+
+        // Port 22 is no process of the project: Bob gets no address for it, only the redirect as the app sent it.
+        Assert.Equal([$"{App(worker, 8080)}/auth", "http://localhost:22/"], locations);
     }
 
     [Fact]
