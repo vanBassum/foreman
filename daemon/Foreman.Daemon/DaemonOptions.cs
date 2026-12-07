@@ -42,6 +42,8 @@ public sealed class DaemonOptions
 
     public ClaudeOptions Claude { get; set; } = new();
 
+    public FlashLoreOptions FlashLore { get; set; } = new();
+
     public string StateDirectory => Path.Combine(WorkDirectory, ".foreman");
 }
 

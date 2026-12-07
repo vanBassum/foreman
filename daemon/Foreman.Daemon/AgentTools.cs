@@ -80,8 +80,9 @@ public sealed class AgentToolServer(DevProcesses processes, EnvironmentRunner en
     /// <summary>
     /// Lets one turn use the tools: writes the MCP configuration Claude Code is
     /// started with (--mcp-config) and returns its path. Dispose to end it.
+    /// With <paramref name="flashLore"/>, the configuration also holds FlashLore, read only.
     /// </summary>
-    public TurnTools Open(AgentTurn turn)
+    public TurnTools Open(AgentTurn turn, FlashLoreGrant? flashLore = null)
     {
         if (Url is null) throw new InvalidOperationException("The tool server has not started.");
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -91,14 +92,18 @@ public sealed class AgentToolServer(DevProcesses processes, EnvironmentRunner en
         var directory = Path.Combine(options.StateDirectory, "mcp");
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, $"{sessionId:N}.json");
-        var config = new
+        var servers = new Dictionary<string, object>
         {
-            mcpServers = new Dictionary<string, object>
-            {
-                [ServerName] = new { type = "http", url = Url, headers = new Dictionary<string, string> { ["Authorization"] = $"Bearer {token}" } },
-            },
+            [ServerName] = new { type = "http", url = Url, headers = new Dictionary<string, string> { ["Authorization"] = $"Bearer {token}" } },
         };
-        File.WriteAllText(path, JsonSerializer.Serialize(config));
+        if (flashLore is not null)
+            servers[FlashLoreAccess.ServerName] = new
+            {
+                type = "http",
+                url = flashLore.Url,
+                headers = new Dictionary<string, string> { ["Authorization"] = $"Bearer {flashLore.Token}" },
+            };
+        File.WriteAllText(path, JsonSerializer.Serialize(new { mcpServers = servers }));
         return new TurnTools(path, () =>
         {
             _turns.TryRemove(token, out _);
