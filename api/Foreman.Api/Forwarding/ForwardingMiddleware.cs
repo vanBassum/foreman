@@ -83,7 +83,7 @@ public sealed partial class ForwardingMiddleware(
         }
 
         if (context.WebSockets.IsWebSocketRequest) await ProxyWebSocket(context, app, tunnel, userId);
-        else await ProxyHttp(context, app, tunnel);
+        else await ProxyHttp(context, app, tunnel, userId);
     }
 
     /// <summary>
@@ -107,7 +107,7 @@ public sealed partial class ForwardingMiddleware(
 
     /* -------------------------------- HTTP -------------------------------- */
 
-    private async Task ProxyHttp(HttpContext context, AppAddress app, TunnelMux tunnel)
+    private async Task ProxyHttp(HttpContext context, AppAddress app, TunnelMux tunnel, Guid userId)
     {
         var id = Guid.NewGuid();
         var reader = tunnel.Register(id);
@@ -130,7 +130,7 @@ public sealed partial class ForwardingMiddleware(
             }
             var head = first.Json<ResponseHead>();
             context.Response.StatusCode = head.Status;
-            CopyHeaders(head, app, context.Response);
+            await CopyHeaders(context, head, app, userId);
 
             while (await TunnelMux.Next(reader, ct) is { } frame)
             {
@@ -203,7 +203,7 @@ public sealed partial class ForwardingMiddleware(
         return new OpenHead(app.Port, request.Method, path, headers, protocols is not null, protocols);
     }
 
-    private void CopyHeaders(ResponseHead head, AppAddress app, HttpResponse response)
+    private async Task CopyHeaders(HttpContext context, ResponseHead head, AppAddress app, Guid userId)
     {
         foreach (var header in head.Headers)
         {
@@ -217,24 +217,31 @@ public sealed partial class ForwardingMiddleware(
             }
             else if (name.Equals("Location", StringComparison.OrdinalIgnoreCase))
             {
-                value = Relocate(value, app);
+                value = await Relocate(context, value, app, userId);
             }
-            response.Headers.Append(name, value);
+            context.Response.Headers.Append(name, value);
         }
     }
 
-    /// <summary>A redirect to the app's own localhost address goes to its address here.</summary>
-    private string Relocate(string location, AppAddress app)
+    /// <summary>
+    /// A redirect to a localhost port of this worker goes to that app's
+    /// address here: the app's own port, or another the user may open (a UI
+    /// sending its sign-in to its API, say). Any other redirect stays as it is:
+    /// no app address for a port the user may not open.
+    /// </summary>
+    private async Task<string> Relocate(HttpContext context, string location, AppAddress app, Guid userId)
     {
-        foreach (var local in new[] { "localhost", "127.0.0.1", "[::1]" })
-        {
-            var prefix = $"http://{local}:{app.Port}";
-            if (location.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                && (location.Length == prefix.Length || location[prefix.Length] is '/' or '?' or '#'))
-                return forwarding.Origin(app) + location[prefix.Length..];
-        }
-        return location;
+        var local = LocalAddress().Match(location);
+        if (!local.Success) return location;
+        var port = int.Parse(local.Groups[1].Value);
+        if (port is < 1 or > 65535) return location;
+        var target = app with { Port = port };
+        if (target != app && !await Allowed(context, userId, target)) return location;
+        return forwarding.Origin(target) + location[local.Length..];
     }
+
+    [GeneratedRegex(@"^http://(?:localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})(?=[/?#]|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex LocalAddress();
 
     [GeneratedRegex(@";\s*domain=[^;]*", RegexOptions.IgnoreCase)]
     private static partial Regex CookieDomain();
