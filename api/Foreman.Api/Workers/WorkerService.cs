@@ -85,6 +85,13 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
 
     /// <summary>The note a stopped turn leaves in the conversation.</summary>
     public const string StoppedText = "Stopped before the turn was done. What was asked until now will not run; send a message to go on.";
+
+    /// <summary>
+    /// How an agent message that reports the work done begins (report_done). The report is only a signal for an
+    /// orchestrator: it changes no status. Kept as a message so that it needs no column of its own.
+    /// </summary>
+    public const string DoneReportPrefix = "Reported done: ";
+    public const int DoneSummaryMaxLength = 4000;
     public const int MaxCapacity = 8;
     public const int MaxSteps = 200;
     public const int StepMaxLength = 500;
@@ -474,6 +481,27 @@ public sealed class WorkerService(ForemanDbContext db, TimeProvider clock, Audit
         session.Title = WorkspaceService.ValidTitle(title) ?? throw WorkspaceException.Invalid("title_required");
         session.UpdatedAt = Now;
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// The agent reports that it considers the work done. It goes in the conversation for an orchestrator to read;
+    /// the session's status stays as it is: only an orchestrator completes a session (WorkspaceService.CompleteSession).
+    /// </summary>
+    public async Task<long> ReportDone(Guid workerId, Guid sessionId, string? summary, CancellationToken ct)
+    {
+        var session = await RunningHere(workerId, sessionId, ct);
+        var message = new SessionMessage
+        {
+            SessionId = session.Id,
+            AuthorKind = ActorKind.Agent,
+            AuthorName = AgentName,
+            Text = DoneReportPrefix + Required(summary, DoneSummaryMaxLength, "summary"),
+            CreatedAt = Now,
+        };
+        db.SessionMessages.Add(message);
+        session.UpdatedAt = message.CreatedAt;
+        await db.SaveChangesAsync(ct);
+        return message.Id;
     }
 
     /* ------------------------ the project's environment ------------------------ */

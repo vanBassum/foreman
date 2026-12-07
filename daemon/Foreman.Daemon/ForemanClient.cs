@@ -186,6 +186,10 @@ public sealed class ForemanClient(HttpClient http)
     public Task SetTitle(Guid sessionId, string title, CancellationToken ct) =>
         Send<JsonElement?>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/title", new { title }, ct);
 
+    /// <summary>The agent reports the work done: a signal for an orchestrator, not a status.</summary>
+    public Task ReportDone(Guid sessionId, string summary, CancellationToken ct) =>
+        Send<JsonElement>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/done", new { summary }, ct);
+
     /// <summary>The worker version Foreman serves (open: no token needed).</summary>
     public async Task<WorkerRelease> GetRelease(CancellationToken ct) =>
         (await http.GetFromJsonAsync<WorkerRelease>("/api/worker/release", Json, ct))!;

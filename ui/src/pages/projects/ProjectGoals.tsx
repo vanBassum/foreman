@@ -113,6 +113,7 @@ const PROGRESS_ORDER: SessionStatus[] = [
   "queued",
   "failed",
   "idle",
+  "completed",
 ]
 
 export function GoalProgress({ goal }: { goal: Goal }) {

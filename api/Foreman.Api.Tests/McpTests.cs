@@ -403,6 +403,46 @@ public class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task Only_an_orchestrator_completes_an_idle_session_and_reopens_it()
+    {
+        var annP = await Join("ann@example.com");
+        var ann = await Connect(annP);
+        await Tool(ann, "create_project", new { name = "SourFace" });
+        var id = (await Tool(ann, "start_session", new { project = "SourFace", message = "Try." }))!["id"]!.GetValue<Guid>();
+        var outsider = await Connect(await Join("cas@example.com"));
+
+        // Queued is not idle, and idle is not completed.
+        Assert.Contains("not_idle", await ToolError(ann, "complete_session", new { sessionId = id }));
+        Assert.Equal("Idle", (await Tool(ann, "stop_session", new { sessionId = id }))!["status"]!.GetValue<string>());
+        Assert.Contains("session_not_found", await ToolError(outsider, "complete_session", new { sessionId = id }));
+
+        // The person in the UI cannot: there is no endpoint, and the service refuses a person too.
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var workspace = scope.ServiceProvider.GetRequiredService<WorkspaceService>();
+            var refused = await Assert.ThrowsAsync<WorkspaceException>(() => workspace.CompleteSession(new Acting(annP.User.Id, null), id, CancellationToken.None));
+            Assert.Equal("orchestrator_only", refused.Code);
+        }
+
+        var completed = (await Tool(ann, "complete_session", new { sessionId = id }))!;
+        Assert.Equal("Completed", completed["status"]!.GetValue<string>());
+        Assert.Contains("already_completed", await ToolError(ann, "complete_session", new { sessionId = id }));
+        Assert.Contains("session_completed", await ToolError(ann, "send_message", new { sessionId = id, text = "More." }));
+        Assert.Equal(id, Assert.Single((await Tool(ann, "list_sessions", new { status = "Completed" }))!.AsArray())!["id"]!.GetValue<Guid>());
+        Assert.Empty((await Tool(ann, "list_sessions", new { status = "Idle" }))!.AsArray());
+
+        Assert.Equal("Idle", (await Tool(ann, "reopen_session", new { sessionId = id }))!["status"]!.GetValue<string>());
+        Assert.Contains("not_completed", await ToolError(ann, "reopen_session", new { sessionId = id }));
+        await Tool(ann, "send_message", new { sessionId = id, text = "More." });
+        Assert.Equal("Queued", (await Tool(ann, "get_session", new { sessionId = id }))!["session"]!["status"]!.GetValue<string>());
+
+        await using var check = _factory.Services.CreateAsyncScope();
+        var audit = await check.ServiceProvider.GetRequiredService<ForemanDbContext>().AuditEvents
+            .Where(a => a.Type == "session_completed" || a.Type == "session_reopened").Select(a => a.Type).ToListAsync();
+        Assert.Equal(["session_completed", "session_reopened"], audit.Order());
+    }
+
+    [Fact]
     public async Task A_session_archived_before_archiving_went_is_listed_like_any_other_and_loses_nothing()
     {
         var ann = await Connect(await Join("ann@example.com"));

@@ -19,6 +19,7 @@ public sealed class AgentToolsTests : IAsyncLifetime
     private readonly List<EnvironmentProcessSpec> _environment = [];
     private int _generation;
     private string? _ranRef = "unset";
+    private readonly List<(string Path, string Summary)> _doneReports = [];
 
     public async Task InitializeAsync()
     {
@@ -43,6 +44,11 @@ public sealed class AgentToolsTests : IAsyncLifetime
         {
             var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!;
             var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/done"))
+            {
+                test._doneReports.Add((path, body["summary"]!.GetValue<string>()));
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"id\":1}", Encoding.UTF8, "application/json") };
+            }
             if (path.EndsWith("/environment/processes"))
             {
                 var name = body["name"]!.GetValue<string>();
@@ -156,5 +162,22 @@ public sealed class AgentToolsTests : IAsyncLifetime
         Assert.False(File.Exists(Path.Combine(_work, ".foreman", "mcp", $"{session:N}.json")));
         Assert.Equal(HttpStatusCode.Unauthorized, (await Call(url, token, "tools/list")).Status);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Call(url, "guess", "tools/list")).Status);
+    }
+
+    [Fact]
+    public async Task Report_done_only_signals_Foreman_for_the_turns_own_session()
+    {
+        var session = Guid.NewGuid();
+        using var tools = _server.Open(new AgentTurn(session, _project, _work));
+        var (url, token) = Read(tools);
+
+        var empty = await Call(url, token, "tools/call", new { name = "report_done", arguments = new { summary = "  " } });
+        Assert.True(empty.Result!["isError"]!.GetValue<bool>());
+        Assert.Empty(_doneReports);
+
+        var reported = await Call(url, token, "tools/call", new { name = "report_done", arguments = new { summary = " Health check added, tests pass. " } });
+        Assert.False(reported.Result!["isError"]?.GetValue<bool>() ?? false);
+        Assert.Contains("not completed", reported.Result!["content"]![0]!["text"]!.GetValue<string>());
+        Assert.Equal(($"/api/worker/sessions/{session}/done", "Health check added, tests pass."), Assert.Single(_doneReports));
     }
 }

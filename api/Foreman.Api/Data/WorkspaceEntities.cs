@@ -214,8 +214,15 @@ public enum AgentSessionStatus
     Running,
     /// <summary>Cannot go on without someone: see <see cref="AgentSession.WaitKind"/>.</summary>
     Waiting,
+    /// <summary>The agent's turn is over and nothing is asked of it. Not the same as done: see <see cref="Completed"/>.</summary>
     Idle,
     Failed,
+
+    /// <summary>
+    /// Declared done by an orchestrator (an AI over MCP), never by the session's own agent: the agent can only
+    /// report that it thinks it is done. Takes no messages until it is reopened. Stored as its name, like the others.
+    /// </summary>
+    Completed,
 }
 
 public enum WaitKind
