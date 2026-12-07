@@ -170,7 +170,7 @@ export default function EnvironmentPage() {
     <>
       <PageHeader
         icon={<Server />}
-        title={`${project.name} · ${t("environment.title")}`}
+        title={t("environment.title")}
         description={
           <span className="flex items-center gap-1.5">
             <EnvironmentDot health={health} />

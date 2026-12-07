@@ -1,18 +1,137 @@
-import type { ReactNode } from "react"
-import { Columns2, Plus, X } from "lucide-react"
+import { useState, type ReactNode } from "react"
+import { ChevronRight, Columns2, Plus, Square, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Link } from "react-router-dom"
 
 import { Button } from "@/components/ui/button"
+import type { TranslationKey } from "@/i18n"
 import { cn } from "@/lib/utils"
 
-import { StatusDot } from "./SessionBits"
+import type { Session } from "./model"
+import { StatusBadge, StatusDot } from "./SessionBits"
+import { isBusy, SessionMenu, useStopSession } from "./SessionMenu"
 import { SessionView } from "./SessionView"
+import {
+  ProcessList,
+  SessionTerminals,
+  useProjectProcesses,
+  useSessionTerminals,
+} from "./ToolPanel"
 import { MAX_PANES, useWorkspace, type Pane } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
-/*  A pane: a row of session tabs and the session in front. Several panes    */
-/*  stand side by side; the focused one is where the sidebar opens sessions. */
+/*  A pane: a row of session tabs and the session in front, with its own     */
+/*  header: where it belongs, how it stands, and its views (the chat, its    */
+/*  terminals, the project's processes). Several panes stand side by side;   */
+/*  the focused one is where the sidebar opens sessions.                     */
 /* -------------------------------------------------------------------------- */
+
+type View = "chat" | "terminals" | "processes"
+
+const VIEWS: { id: View; label: TranslationKey }[] = [
+  { id: "chat", label: "tools.chat" },
+  { id: "terminals", label: "tools.terminals" },
+  { id: "processes", label: "tools.processes" },
+]
+
+/** The session in front: its header, and the chosen view below it. */
+function ActiveSession({ session }: { session: Session }) {
+  const { t } = useTranslation()
+  const { projects } = useWorkspace()
+  const stop = useStopSession()
+  const [view, setView] = useState<View>("chat")
+  const project = projects.find((p) => p.id === session.projectId)
+  const counts: Record<View, number> = {
+    chat: 0,
+    terminals: useSessionTerminals(session).length,
+    processes: useProjectProcesses(session).length,
+  }
+
+  return (
+    <>
+      <header className="flex shrink-0 flex-col gap-1 border-b px-3 pt-2">
+        <div className="flex min-h-8 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1 text-sm">
+            {project && (
+              <>
+                <Link
+                  to={`/projects/${encodeURIComponent(project.id)}`}
+                  className="max-w-[40%] shrink-0 truncate text-muted-foreground hover:text-foreground"
+                >
+                  {project.name}
+                </Link>
+                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+              </>
+            )}
+            <h2 className="min-w-0 truncate font-medium" title={session.title}>
+              {session.title}
+            </h2>
+          </div>
+          <StatusBadge status={session.status} />
+          {isBusy(session) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="max-lg:hidden"
+              disabled={session.stopping}
+              title={t("details.stopHint")}
+              onClick={() => void stop(session)}
+            >
+              <Square />
+              {t(session.stopping ? "details.stopping" : "details.stop")}
+            </Button>
+          )}
+          <SessionMenu session={session} showOpen={false} />
+        </div>
+        <div role="tablist" className="-mx-1 flex gap-1">
+          {VIEWS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={view === id}
+              onClick={() => setView(id)}
+              className={cn(
+                "relative inline-flex h-8 items-center gap-1.5 px-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground",
+                "after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary after:opacity-0",
+                view === id && "text-foreground after:opacity-100"
+              )}
+            >
+              {t(label)}
+              {counts[id] > 0 && (
+                <span className="rounded-full bg-muted px-1.5 text-[10px] text-muted-foreground tabular-nums">
+                  {counts[id]}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {/* The chat stays mounted, so its draft and scroll survive a look at the terminals. */}
+      <div className="relative min-h-0 flex-1">
+        <div
+          className={cn(
+            "absolute inset-0 flex flex-col",
+            view !== "chat" && "invisible"
+          )}
+        >
+          <SessionView session={session} />
+        </div>
+        {view === "terminals" && (
+          <div className="absolute inset-0">
+            <SessionTerminals session={session} />
+          </div>
+        )}
+        {view === "processes" && (
+          <div className="absolute inset-0">
+            <ProcessList session={session} />
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
 
 export function SessionPane({
   pane,
@@ -124,7 +243,7 @@ export function SessionPane({
       </div>
 
       {active ? (
-        <SessionView session={active} />
+        <ActiveSession key={active.id} session={active} />
       ) : (
         <p className="m-auto max-w-xs p-6 text-center text-sm text-muted-foreground">
           {t("workspace.noSessionOpen")}

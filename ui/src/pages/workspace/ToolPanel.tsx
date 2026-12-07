@@ -1,14 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import {
-  ChevronDown,
-  ChevronUp,
-  ExternalLink,
-  FileText,
-  Play,
-  RotateCw,
-  Square,
-  X,
-} from "lucide-react"
+import { ExternalLink, FileText, Play, RotateCw, Square, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
@@ -30,18 +21,12 @@ import { SessionInfo } from "./SessionDetails"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
-/*  The drawer below the sessions, folded by default: to watch what runs,     */
-/*  not to type in. Terminals and processes follow the session in front (of   */
-/*  the focused pane): its own, temporary processes, and those of its         */
-/*  project's environment. Files are of a worker, with their own choice.      */
+/*  A session's views beside its chat: to watch what runs, not to type in.    */
+/*  Terminals and processes are those of the session: its own, temporary      */
+/*  processes, and those of its project's environment. Files are of a         */
+/*  worker, with their own choice.                                            */
 /* -------------------------------------------------------------------------- */
 
-type Tool = "terminals" | "processes" | "files"
-const TOOLS: { id: Tool; label: TranslationKey }[] = [
-  { id: "terminals", label: "tools.terminals" },
-  { id: "processes", label: "tools.processes" },
-  { id: "files", label: "tools.files" },
-]
 export const ALL = "all"
 
 function Terminal({ process: p }: { process: Process }) {
@@ -247,19 +232,33 @@ export function OfSession({ session }: { session: Session }) {
 }
 
 /** The processes a session runs of its own, in its folder on its branch. */
-export function useSessionProcesses(session: Session | undefined) {
+export function useSessionProcesses(session: Session) {
   const { processes } = useWorkspace()
-  return session ? processes.filter((p) => p.sessionId === session.id) : []
+  return processes.filter((p) => p.sessionId === session.id)
 }
 
 /** The processes of the environment of the session's project. */
-function useEnvironmentProcesses(session: Session | undefined) {
+function useEnvironmentProcesses(session: Session) {
   const { environments, processes } = useWorkspace()
-  if (!session) return []
   const environment = environments.find(
     (e) => e.projectId === session.projectId
   )
   return environmentProcesses(environment, processes)
+}
+
+/** The terminals the session's Terminals view can show: its own and its environment's. */
+export function useSessionTerminals(session: Session) {
+  return [...useSessionProcesses(session), ...useEnvironmentProcesses(session)]
+}
+
+/** Every process of the session's project: the environment's and those of all its sessions. */
+export function useProjectProcesses(session: Session) {
+  const { processes } = useWorkspace()
+  const environment = useEnvironmentProcesses(session)
+  const ofSessions = processes.filter(
+    (p) => p.projectId === session.projectId && p.sessionId !== null
+  )
+  return [...environment, ...ofSessions]
 }
 
 type Scope = "session" | "environment"
@@ -330,14 +329,10 @@ export function SessionTerminals({ session }: { session: Session }) {
  * those of its sessions, with where they listen. Stop, restart or remove
  * here; their output is under Terminals.
  */
-function ProcessList({ session }: { session: Session }) {
+export function ProcessList({ session }: { session: Session }) {
   const { t } = useTranslation()
-  const { processes, sessions, actOnProcess } = useWorkspace()
-  const environment = useEnvironmentProcesses(session)
-  const ofSessions = processes.filter(
-    (p) => p.projectId === session.projectId && p.sessionId !== null
-  )
-  const all = [...environment, ...ofSessions]
+  const { sessions, actOnProcess } = useWorkspace()
+  const all = useProjectProcesses(session)
   if (all.length === 0)
     return (
       <p className="p-4 text-sm text-muted-foreground">
@@ -471,115 +466,5 @@ export function WorkerSelect({
         ))}
       </SelectContent>
     </Select>
-  )
-}
-
-/** In the folded bar: how many processes of the session in front run, and how many failed. */
-function RunningSummary({ session }: { session: Session | undefined }) {
-  const { t } = useTranslation()
-  const all = [
-    ...useSessionProcesses(session),
-    ...useEnvironmentProcesses(session),
-  ]
-  const running = all.filter((p) => p.status === "running").length
-  const failed = all.filter((p) => p.status === "failed").length
-  return (
-    <span className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground max-sm:hidden">
-      {running > 0 && (
-        <span className="inline-flex items-center gap-1.5">
-          <ProcessDot status="running" />
-          {t("tools.runningCount", { count: running })}
-        </span>
-      )}
-      {failed > 0 && (
-        <span className="inline-flex items-center gap-1.5 text-destructive">
-          <ProcessDot status="failed" />
-          {t("tools.failedCount", { count: failed })}
-        </span>
-      )}
-    </span>
-  )
-}
-
-export function ToolPanel({
-  collapsed,
-  onCollapsedChange,
-}: {
-  collapsed: boolean
-  onCollapsedChange: (collapsed: boolean) => void
-}) {
-  const { t } = useTranslation()
-  const { sessions, panes, focusedPaneId } = useWorkspace()
-  const [tool, setTool] = useState<Tool>("terminals")
-  const pane = panes.find((p) => p.id === focusedPaneId)
-  const front = sessions.find((s) => s.id === pane?.active)
-  const [workerId, setWorkerId] = useState(ALL)
-  const noSession = (
-    <p className="p-4 text-sm text-muted-foreground">{t("tools.noSession")}</p>
-  )
-
-  return (
-    <section
-      aria-label={t("tools.title")}
-      className="flex h-full min-h-0 flex-col"
-    >
-      <div className="flex h-8 shrink-0 items-center gap-1 border-b px-1.5">
-        <div
-          role="tablist"
-          className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
-        >
-          {TOOLS.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tool === id && !collapsed}
-              onClick={() => {
-                // The open tab once more folds the drawer away, as in an IDE.
-                if (tool === id && !collapsed) return onCollapsedChange(true)
-                setTool(id)
-                onCollapsedChange(false)
-              }}
-              className={cn(
-                "shrink-0 rounded px-2 py-0.5 text-xs",
-                tool === id && !collapsed
-                  ? "bg-muted font-medium text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {t(label)}
-            </button>
-          ))}
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          {collapsed && <RunningSummary session={front} />}
-          {!collapsed && tool === "files" && (
-            <WorkerSelect value={workerId} onValueChange={setWorkerId} />
-          )}
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t(collapsed ? "tools.expand" : "tools.collapse")}
-            title={t(collapsed ? "tools.expand" : "tools.collapse")}
-            onClick={() => onCollapsedChange(!collapsed)}
-          >
-            {collapsed ? <ChevronUp /> : <ChevronDown />}
-          </Button>
-        </div>
-      </div>
-      {!collapsed && (
-        <div className="min-h-0 flex-1">
-          {tool === "terminals" &&
-            (front ? (
-              <SessionTerminals key={front.id} session={front} />
-            ) : (
-              noSession
-            ))}
-          {tool === "processes" &&
-            (front ? <ProcessList session={front} /> : noSession)}
-          {tool === "files" && <Files key={workerId} workerId={workerId} />}
-        </div>
-      )}
-    </section>
   )
 }

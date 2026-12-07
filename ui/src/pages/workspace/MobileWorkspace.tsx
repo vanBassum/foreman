@@ -18,6 +18,7 @@ import type { TranslationKey } from "@/i18n"
 
 import type { Session } from "./model"
 import { StatusBadge, StatusDot } from "./SessionBits"
+import { SessionMenu } from "./SessionMenu"
 import { SessionView } from "./SessionView"
 import {
   ALL,
@@ -152,6 +153,7 @@ export function MobileWorkspace() {
         <SidebarTrigger aria-label={t("rail.menu")} className="size-9" />
         <SessionSwitcher active={active} />
         {active && <StatusBadge status={active.status} />}
+        {active && <SessionMenu session={active} showOpen={false} />}
       </header>
 
       <Tabs
@@ -175,7 +177,11 @@ export function MobileWorkspace() {
             {active ? <SessionView session={active} /> : none}
           </TabsContent>
           <TabsContent value="terminal" className={PANEL}>
-            {active ? <SessionTerminals key={active.id} session={active} /> : none}
+            {active ? (
+              <SessionTerminals key={active.id} session={active} />
+            ) : (
+              none
+            )}
           </TabsContent>
           <TabsContent value="files" className={PANEL}>
             <PerWorker />

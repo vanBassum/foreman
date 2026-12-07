@@ -18,6 +18,14 @@ const ProjectRepositories = lazy(
   () => import("./pages/projects/ProjectRepositories")
 )
 const ProjectPeople = lazy(() => import("./pages/projects/ProjectPeople"))
+const ProjectSessions = lazy(() => import("./pages/projects/ProjectSessions"))
+const ProjectGoals = lazy(() => import("./pages/projects/ProjectGoals"))
+const ProjectSettings = lazy(() => import("./pages/projects/ProjectSettings"))
+const ProjectGeneral = lazy(() =>
+  import("./pages/projects/ProjectSettings").then((m) => ({
+    default: m.ProjectGeneral,
+  }))
+)
 const EnvironmentPage = lazy(() => import("./pages/workspace/EnvironmentPage"))
 const SettingsLayout = lazy(() => import("./pages/settings/SettingsLayout"))
 const SettingsIndex = lazy(() => import("./pages/settings/SettingsIndex"))
@@ -79,9 +87,23 @@ export default function App() {
             <Route path="/projects" element={<ProjectsOverview />} />
             <Route path="/projects/:projectId" element={<ProjectLayout />}>
               <Route index element={<ProjectOverview />} />
-              <Route path="repositories" element={<ProjectRepositories />} />
-              <Route path="people" element={<ProjectPeople />} />
+              <Route path="sessions" element={<ProjectSessions />} />
+              <Route path="goals" element={<ProjectGoals />} />
               <Route path="environment" element={<EnvironmentPage />} />
+              <Route path="settings" element={<ProjectSettings />}>
+                <Route index element={<ProjectGeneral />} />
+                <Route path="repositories" element={<ProjectRepositories />} />
+                <Route path="people" element={<ProjectPeople />} />
+              </Route>
+              {/* Where these were before they moved under Settings. */}
+              <Route
+                path="repositories"
+                element={<Navigate to="../settings/repositories" replace />}
+              />
+              <Route
+                path="people"
+                element={<Navigate to="../settings/people" replace />}
+              />
               <Route path="*" element={<ProjectIndexRedirect />} />
             </Route>
 

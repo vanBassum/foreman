@@ -1,16 +1,7 @@
-import { useState, type MouseEvent } from "react"
-import {
-  Bot,
-  ChevronRight,
-  FolderGit2,
-  FolderPlus,
-  LayoutGrid,
-  Plus,
-  Server,
-  Users,
-} from "lucide-react"
+import { useEffect, useState, type MouseEvent } from "react"
+import { Bot, ChevronRight, FolderGit2, Plus, Users } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { Link, useLocation, useNavigate } from "react-router-dom"
+import { Link, useLocation, useMatch } from "react-router-dom"
 
 import {
   Collapsible,
@@ -34,33 +25,52 @@ import {
 import { cn } from "@/lib/utils"
 
 import type { Project, Session } from "./model"
-import {
-  EnvironmentDot,
-  environmentHealth,
-  environmentProcesses,
-} from "./ProcessBits"
 import { StatusDot } from "./SessionBits"
+import { useShowSession } from "./SessionMenu"
 import { splitRecent } from "./sessionList"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
-/*  The sidebar's projects, each with its environment (where its apps run)   */
-/*  and its sessions. Sessions that wait for the user are listed once more   */
-/*  on top, so they are never folded away.                                   */
-/*  Click opens a session; Ctrl/⌘-click opens it beside the others.          */
+/*  The sidebar: the projects, each folding open to its sessions. Nothing     */
+/*  else lives in the tree: a project's goals, environment and settings are   */
+/*  tabs of its page. Click opens a session; Ctrl/⌘-click opens it beside     */
+/*  the others.                                                               */
 /* -------------------------------------------------------------------------- */
 
-function useOpen() {
-  const { openSession } = useWorkspace()
-  const { setOpenMobile } = useSidebar()
-  const navigate = useNavigate()
-  const { pathname } = useLocation()
-  return (session: Session, event: MouseEvent) => {
-    openSession(session.id, { split: event.ctrlKey || event.metaKey })
-    // On a phone the sidebar covers the session: get it out of the way.
-    setOpenMobile(false)
-    if (pathname !== "/") navigate("/")
+const OPEN_STORAGE = "foreman.sidebar.openProjects"
+
+function loadOpen(): string[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem(OPEN_STORAGE) ?? "null")
+    if (Array.isArray(stored)) return stored as string[]
+  } catch {
+    // Unreadable: start folded.
   }
+  return []
+}
+
+/** Which projects are unfolded: the user's choice, remembered in this browser. */
+function useOpenProjects() {
+  const [open, setOpen] = useState(loadOpen)
+  useEffect(() => {
+    localStorage.setItem(OPEN_STORAGE, JSON.stringify(open))
+  }, [open])
+  const toggle = (projectId: string, next: boolean) =>
+    setOpen((ids) =>
+      next ? [...ids, projectId] : ids.filter((id) => id !== projectId)
+    )
+  return { open, toggle }
+}
+
+/** The project the page is about: the one opened, or the session's in front. */
+function useCurrentProjectId() {
+  const { sessions, panes, focusedPaneId } = useWorkspace()
+  const onProject = useMatch("/projects/:projectId/*")
+  const onSessions = useMatch("/")
+  if (onProject) return onProject.params.projectId ?? null
+  if (!onSessions) return null
+  const front = panes.find((p) => p.id === focusedPaneId)?.active
+  return sessions.find((s) => s.id === front)?.projectId ?? null
 }
 
 /** Whether the session is the one shown in the focused pane. */
@@ -72,34 +82,29 @@ function useIsShown() {
     pathname === "/" && focused?.active === session.id
 }
 
-function SessionRow({
-  session,
-  subtitle,
-}: {
-  session: Session
-  subtitle?: string
-}) {
+function SessionRow({ session }: { session: Session }) {
   const { t } = useTranslation()
-  const open = useOpen()
+  const show = useShowSession()
+  const { setOpenMobile } = useSidebar()
   const isShown = useIsShown()
-  const waiting = session.status === "waiting"
+  const open = (event: MouseEvent) => {
+    show(session, { split: event.ctrlKey || event.metaKey })
+    // On a phone the sidebar covers the session: get it out of the way.
+    setOpenMobile(false)
+  }
   return (
     <SidebarMenuSubItem>
       <SidebarMenuSubButton asChild isActive={isShown(session)}>
-        <button
-          type="button"
-          onClick={(e) => open(session, e)}
-          className="w-full"
-        >
+        <button type="button" onClick={open} className="w-full">
           <StatusDot status={session.status} />
-          <span className={cn("truncate", waiting && "font-medium")}>
+          <span
+            className={cn(
+              "truncate",
+              session.status === "waiting" && "font-medium"
+            )}
+          >
             {session.title}
           </span>
-          {subtitle && (
-            <span className="truncate text-xs text-muted-foreground">
-              {subtitle}
-            </span>
-          )}
           {session.startedBy.kind === "ai" && (
             <Bot
               aria-label={t("workspace.viaMcp", {
@@ -114,31 +119,6 @@ function SessionRow({
   )
 }
 
-/** The project's development environment: where its apps run, with how they are doing. */
-function EnvironmentRow({ project }: { project: Project }) {
-  const { t } = useTranslation()
-  const { environments, processes } = useWorkspace()
-  const { setOpenMobile } = useSidebar()
-  const { pathname } = useLocation()
-  const environment = environments.find((e) => e.projectId === project.id)
-  const health = environmentHealth(
-    environment,
-    environmentProcesses(environment, processes)
-  )
-  const to = `/projects/${project.id}/environment`
-  return (
-    <SidebarMenuSubItem>
-      <SidebarMenuSubButton asChild isActive={pathname === to}>
-        <Link to={to} onClick={() => setOpenMobile(false)}>
-          <Server className="text-muted-foreground" />
-          <span className="truncate">{t("environment.title")}</span>
-          <EnvironmentDot health={health} className="ml-auto" />
-        </Link>
-      </SidebarMenuSubButton>
-    </SidebarMenuSubItem>
-  )
-}
-
 /** A project's sessions: the most recent few, the rest folded under "Show N more". */
 function ProjectSessions({ sessions }: { sessions: Session[] }) {
   const { t } = useTranslation()
@@ -147,12 +127,19 @@ function ProjectSessions({ sessions }: { sessions: Session[] }) {
   const [seen, setSeen] = useState<string | null>(null)
   const { recent, older } = splitRecent(sessions)
 
-  // A session picked from elsewhere (a link, the "Needs you" list) that is folded away: unfold.
+  // A session picked from elsewhere (a link, the project page) that is folded away: unfold.
   const selected = panes.find((p) => p.id === focusedPaneId)?.active ?? null
   if (selected !== seen) {
     setSeen(selected)
     if (older.some((s) => s.id === selected)) setExpanded(true)
   }
+
+  if (sessions.length === 0)
+    return (
+      <li className="px-2 py-1 text-xs text-muted-foreground">
+        {t("workspace.noSessionsYet")}
+      </li>
+    )
 
   const shown = expanded ? [...recent, ...older] : recent
   return (
@@ -188,169 +175,139 @@ function ProjectSessions({ sessions }: { sessions: Session[] }) {
   )
 }
 
+function ProjectItem({
+  project,
+  sessions,
+  open,
+  onOpenChange,
+}: {
+  project: Project
+  sessions: Session[]
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const { t } = useTranslation()
+  const { pathname } = useLocation()
+  const { setOpenMobile } = useSidebar()
+  const { startNewSession } = useWorkspace()
+  const waiting = sessions.filter((s) => s.status === "waiting").length
+  const shared = project.members.length > 0 || !project.mine
+  const to = `/projects/${project.id}`
+
+  return (
+    <Collapsible
+      asChild
+      open={open}
+      onOpenChange={onOpenChange}
+      className="group/collapsible"
+    >
+      <SidebarMenuItem>
+        {/* The name opens the project's page; the chevron folds its sessions. */}
+        <SidebarMenuButton
+          asChild
+          tooltip={project.name}
+          isActive={pathname === to || pathname.startsWith(`${to}/`)}
+          className="group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+        >
+          <Link to={to} onClick={() => setOpenMobile(false)}>
+            {shared ? <Users /> : <FolderGit2 />}
+            <span className="truncate font-medium">{project.name}</span>
+            {waiting > 0 && (
+              <span
+                aria-label={t("workspace.waitingCount", { count: waiting })}
+                title={t("workspace.waitingCount", { count: waiting })}
+                className="ml-auto flex size-4 shrink-0 items-center justify-center rounded-full bg-attention text-[10px] font-semibold text-white"
+              >
+                {waiting}
+              </span>
+            )}
+          </Link>
+        </SidebarMenuButton>
+        <SidebarMenuAction
+          showOnHover
+          className="right-7"
+          title={t("workspace.newSessionIn", { project: project.name })}
+          onClick={() => {
+            setOpenMobile(false)
+            startNewSession(project.id)
+          }}
+        >
+          <Plus />
+        </SidebarMenuAction>
+        <CollapsibleTrigger asChild>
+          <SidebarMenuAction
+            aria-label={t("workspace.toggleSessions", {
+              project: project.name,
+            })}
+          >
+            <ChevronRight className="transition-transform group-data-[state=open]/collapsible:rotate-90" />
+          </SidebarMenuAction>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <SidebarMenuSub>
+            <ProjectSessions sessions={sessions} />
+          </SidebarMenuSub>
+        </CollapsibleContent>
+      </SidebarMenuItem>
+    </Collapsible>
+  )
+}
+
 export function ProjectTree() {
   const { t } = useTranslation()
-  const {
-    loaded,
-    failed,
-    projects,
-    sessions,
-    startNewSession,
-    startNewProject,
-  } = useWorkspace()
+  const { loaded, failed, projects, sessions, startNewProject } = useWorkspace()
   const { setOpenMobile } = useSidebar()
-  const { pathname } = useLocation()
-  const waiting = sessions.filter((s) => s.status === "waiting")
-  // On a phone the dialog comes instead of the sidebar, not over it.
-  const newProject = () => {
-    setOpenMobile(false)
-    startNewProject()
+  const { open, toggle } = useOpenProjects()
+  const current = useCurrentProjectId()
+
+  // Going to a project, or to one of its sessions, unfolds it once; folding it after stays.
+  const [unfolded, setUnfolded] = useState<string | null>(null)
+  if (current !== unfolded) {
+    setUnfolded(current)
+    if (current && !open.includes(current)) toggle(current, true)
   }
 
   return (
-    <>
-      {waiting.length > 0 && (
-        <SidebarGroup className="group-data-[collapsible=icon]:hidden">
-          <SidebarGroupLabel className="text-attention">
-            {t("workspace.needsYou")}
-          </SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenuSub className="mx-0 border-l-0 px-0">
-              {waiting.map((s) => (
-                <SessionRow
-                  key={s.id}
-                  session={s}
-                  subtitle={projects.find((p) => p.id === s.projectId)?.name}
-                />
-              ))}
-            </SidebarMenuSub>
-          </SidebarGroupContent>
-        </SidebarGroup>
-      )}
-
-      <SidebarGroup>
-        <SidebarGroupLabel>{t("rail.projects")}</SidebarGroupLabel>
-        <SidebarGroupAction
-          title={t("workspace.newSession")}
-          onClick={() => startNewSession()}
-        >
-          <Plus />
-          <span className="sr-only">{t("workspace.newSession")}</span>
-        </SidebarGroupAction>
-        <SidebarGroupContent>
-          {loaded && projects.length === 0 && (
-            <p className="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
-              {t("workspace.noProjects")}
-            </p>
-          )}
-          {failed && (
-            <p className="px-2 py-1 text-xs text-destructive group-data-[collapsible=icon]:hidden">
-              {t("common.error")}
-            </p>
-          )}
-          <SidebarMenu aria-label={t("rail.projects")}>
-            {/* All projects at a glance; a project itself opens below. */}
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                asChild
-                tooltip={t("rail.allProjects")}
-                isActive={pathname === "/projects"}
-              >
-                <Link to="/projects" onClick={() => setOpenMobile(false)}>
-                  <LayoutGrid />
-                  <span>{t("rail.allProjects")}</span>
-                </Link>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-            {projects.map((project) => {
-              const own = sessions.filter((s) => s.projectId === project.id)
-              const waitingHere = own.filter(
-                (s) => s.status === "waiting"
-              ).length
-              return (
-                <Collapsible
-                  key={project.id}
-                  asChild
-                  defaultOpen
-                  className="group/collapsible"
-                >
-                  <SidebarMenuItem>
-                    {/* The project opens its workspace; the chevron folds its sessions. */}
-                    <SidebarMenuButton
-                      asChild
-                      tooltip={project.name}
-                      isActive={
-                        pathname === `/projects/${project.id}` ||
-                        pathname.startsWith(`/projects/${project.id}/`)
-                      }
-                      className="group-has-data-[sidebar=menu-action]/menu-item:pr-14"
-                    >
-                      <Link
-                        to={`/projects/${project.id}`}
-                        onClick={() => setOpenMobile(false)}
-                      >
-                        {project.members.length > 0 || !project.mine ? (
-                          <Users />
-                        ) : (
-                          <FolderGit2 />
-                        )}
-                        <span className="truncate font-medium">
-                          {project.name}
-                        </span>
-                        {waitingHere > 0 && (
-                          <span
-                            aria-label={t("workspace.waitingCount", {
-                              count: waitingHere,
-                            })}
-                            className="ml-auto flex size-4 shrink-0 items-center justify-center rounded-full bg-attention text-[10px] font-semibold text-white"
-                          >
-                            {waitingHere}
-                          </span>
-                        )}
-                      </Link>
-                    </SidebarMenuButton>
-                    <SidebarMenuAction
-                      showOnHover
-                      className="right-7"
-                      title={t("workspace.newSessionIn", {
-                        project: project.name,
-                      })}
-                      onClick={() => startNewSession(project.id)}
-                    >
-                      <Plus />
-                    </SidebarMenuAction>
-                    <CollapsibleTrigger asChild>
-                      <SidebarMenuAction
-                        aria-label={t("workspace.toggleSessions", {
-                          project: project.name,
-                        })}
-                      >
-                        <ChevronRight className="transition-transform group-data-[state=open]/collapsible:rotate-90" />
-                      </SidebarMenuAction>
-                    </CollapsibleTrigger>
-                    <CollapsibleContent>
-                      <SidebarMenuSub>
-                        <EnvironmentRow project={project} />
-                        <ProjectSessions sessions={own} />
-                      </SidebarMenuSub>
-                    </CollapsibleContent>
-                  </SidebarMenuItem>
-                </Collapsible>
-              )
-            })}
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                tooltip={t("projects.new")}
-                className="text-muted-foreground"
-                onClick={newProject}
-              >
-                <FolderPlus />
-                <span>{t("projects.new")}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarGroupContent>
-      </SidebarGroup>
-    </>
+    <SidebarGroup>
+      <SidebarGroupLabel asChild>
+        <Link to="/projects" onClick={() => setOpenMobile(false)}>
+          {t("rail.projects")}
+        </Link>
+      </SidebarGroupLabel>
+      <SidebarGroupAction
+        title={t("projects.new")}
+        onClick={() => {
+          // On a phone the dialog comes instead of the sidebar, not over it.
+          setOpenMobile(false)
+          startNewProject()
+        }}
+      >
+        <Plus />
+        <span className="sr-only">{t("projects.new")}</span>
+      </SidebarGroupAction>
+      <SidebarGroupContent>
+        {loaded && projects.length === 0 && (
+          <p className="px-2 py-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
+            {t("workspace.noProjects")}
+          </p>
+        )}
+        {failed && (
+          <p className="px-2 py-1 text-xs text-destructive group-data-[collapsible=icon]:hidden">
+            {t("common.error")}
+          </p>
+        )}
+        <SidebarMenu aria-label={t("rail.projects")}>
+          {projects.map((project) => (
+            <ProjectItem
+              key={project.id}
+              project={project}
+              sessions={sessions.filter((s) => s.projectId === project.id)}
+              open={open.includes(project.id)}
+              onOpenChange={(next) => toggle(project.id, next)}
+            />
+          ))}
+        </SidebarMenu>
+      </SidebarGroupContent>
+    </SidebarGroup>
   )
 }

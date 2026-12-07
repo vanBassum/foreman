@@ -9,8 +9,6 @@ import {
   ExternalLink,
   FolderGit2,
   Plus,
-  Square,
-  Trash2,
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
@@ -18,7 +16,6 @@ import { Link } from "react-router-dom"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
-import { ConfirmDialog } from "@/components/ConfirmDialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -29,15 +26,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-import { ApiError } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
-import {
-  deleteSession,
-  setSessionGoal,
-  stopSession,
-  WORKSPACE_KEY,
-} from "./api"
+import { setSessionGoal, WORKSPACE_KEY } from "./api"
 import { appUrl, mentionedPorts } from "./apps"
 import {
   EnvironmentDot,
@@ -161,106 +152,6 @@ function SessionGoal({ session }: { session: Session }) {
   )
 }
 
-/** A quiet button among the session's actions. */
-function Action({
-  icon,
-  label,
-  title,
-  disabled,
-  danger,
-  onClick,
-}: {
-  icon: ReactNode
-  label: string
-  title?: string
-  disabled?: boolean
-  danger?: boolean
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
-      className={`flex items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-muted-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5 ${danger ? "hover:text-destructive" : "hover:text-foreground"}`}
-    >
-      {icon}
-      {label}
-    </button>
-  )
-}
-
-/**
- * What can be done with the session as a whole: stop its agent, delete it (after asking; its tabs close once the list no longer has it).
- */
-function SessionActions({ session }: { session: Session }) {
-  const { t } = useTranslation()
-  const queryClient = useQueryClient()
-  const [asking, setAsking] = useState(false)
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: WORKSPACE_KEY, exact: true })
-  const busy =
-    session.status === "running" ||
-    session.status === "queued" ||
-    session.status === "waiting"
-  const act = (call: (id: string) => Promise<unknown>) => () =>
-    call(session.id).then(refresh, () => toast.error(t("common.error")))
-  const fail = (e: unknown) => {
-    const code = e instanceof ApiError ? e.code : null
-    toast.error(
-      code === "session_running"
-        ? t("details.deleteRunning")
-        : code === "owner_only"
-          ? t("details.deleteOwnerOnly")
-          : t("common.error")
-    )
-  }
-  return (
-    <div className="-mx-1 flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
-      {busy && (
-        <Action
-          icon={<Square />}
-          label={t(session.stopping ? "details.stopping" : "details.stop")}
-          title={t("details.stopHint")}
-          disabled={session.stopping}
-          onClick={act(stopSession)}
-        />
-      )}
-      <Action
-        icon={<Trash2 />}
-        label={t("details.delete")}
-        title={
-          session.status === "running" ? t("details.deleteRunning") : undefined
-        }
-        disabled={session.status === "running"}
-        danger
-        onClick={() => setAsking(true)}
-      />
-      {asking && (
-        <ConfirmDialog
-          open
-          title={t("details.delete")}
-          description={t("details.deleteConfirm", { title: session.title })}
-          confirmLabel={t("details.delete")}
-          onCancel={() => setAsking(false)}
-          onConfirm={async () => {
-            await deleteSession(session.id).then(
-              () =>
-                queryClient.invalidateQueries({
-                  queryKey: WORKSPACE_KEY,
-                  exact: true,
-                }),
-              fail
-            )
-            setAsking(false)
-          }}
-        />
-      )}
-    </div>
-  )
-}
-
 function SessionBlock({ session }: { session: Session }) {
   const { t } = useTranslation()
   const clock = useClockTime()
@@ -329,7 +220,6 @@ function SessionBlock({ session }: { session: Session }) {
       <Row label={t("details.goal")}>
         <SessionGoal session={session} />
       </Row>
-      <SessionActions session={session} />
     </Block>
   )
 }
@@ -489,6 +379,41 @@ function MoreBlock({ session }: { session: Session }) {
   )
 }
 
+/** The session itself: how it stands, what it works towards, what it last did. */
+export function SessionOverview({
+  session,
+  messages,
+}: {
+  session: Session
+  messages: Message[]
+}) {
+  return (
+    <div className="flex h-full flex-col divide-y overflow-y-auto">
+      <SessionBlock session={session} />
+      <GoalsBlock session={session} />
+      <ActivityBlock messages={messages} />
+      <MoreBlock session={session} />
+    </div>
+  )
+}
+
+/** Where its work can be seen running: its own apps, and its project's environment. */
+export function SessionEnvironment({
+  session,
+  messages,
+}: {
+  session: Session
+  messages: Message[]
+}) {
+  return (
+    <div className="flex h-full flex-col divide-y overflow-y-auto">
+      <SessionApps session={session} messages={messages} />
+      <ProjectApps projectId={session.projectId} />
+    </div>
+  )
+}
+
+/** Both, one below the other: where there is room for only one panel. */
 export function SessionInfo({
   session,
   messages,
