@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -8,6 +9,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Foreman.Api.Data;
 using Foreman.Api.Endpoints;
@@ -440,6 +442,52 @@ public class McpTests : IDisposable
         var audit = await check.ServiceProvider.GetRequiredService<ForemanDbContext>().AuditEvents
             .Where(a => a.Type == "session_completed" || a.Type == "session_reopened").Select(a => a.Type).ToListAsync();
         Assert.Equal(["session_completed", "session_reopened"], audit.Order());
+    }
+
+    [Fact]
+    public async Task A_message_sent_as_the_session_is_completed_does_not_queue_it_again()
+    {
+        var annP = await Join("ann@example.com");
+        var ann = await Connect(annP);
+        await Tool(ann, "create_project", new { name = "SourFace" });
+        var id = (await Tool(ann, "start_session", new { project = "SourFace", message = "Try." }))!["id"]!.GetValue<Guid>();
+        await Tool(ann, "stop_session", new { sessionId = id });
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var connection = scope.ServiceProvider.GetRequiredService<ForemanDbContext>().Database.GetDbConnection();
+        await using var racing = new ForemanDbContext(new DbContextOptionsBuilder<ForemanDbContext>()
+            .UseSqlite(connection)
+            .AddInterceptors(new CompleteBeforeSessionUpdate())
+            .Options);
+        var workspace = ActivatorUtilities.CreateInstance<WorkspaceService>(scope.ServiceProvider, racing);
+
+        var refused = await Assert.ThrowsAsync<WorkspaceException>(() =>
+            workspace.Send(new Acting(annP.User.Id, "Claude"), id, "More.", CancellationToken.None));
+        Assert.Equal("session_completed", refused.Code);
+
+        var session = (await Tool(ann, "get_session", new { sessionId = id }))!;
+        Assert.Equal("Completed", session["session"]!["status"]!.GetValue<string>());
+        Assert.DoesNotContain(session["messages"]!.AsArray(), m => m!["text"]!.GetValue<string>() == "More.");
+    }
+
+    /// <summary>
+    /// complete_session, committed after Send read the session as idle and before Send writes anything:
+    /// just before Send's transaction begins (SaveChanges begins one too).
+    /// </summary>
+    private sealed class CompleteBeforeSessionUpdate : DbTransactionInterceptor
+    {
+        private bool _done;
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken ct = default)
+        {
+            if (_done) return result;
+            _done = true;
+            await using var complete = connection.CreateCommand();
+            complete.CommandText = "UPDATE AgentSessions SET Status = 'Completed' WHERE Status = 'Idle'";
+            Assert.Equal(1, await complete.ExecuteNonQueryAsync(ct));
+            return result;
+        }
     }
 
     [Fact]
