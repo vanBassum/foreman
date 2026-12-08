@@ -88,9 +88,7 @@ export default function ProjectOverview() {
             {t("project.noRepositoriesHint")}
           </p>
           <Button variant="outline" size="sm" asChild>
-            <Link to="settings/repositories">
-              {t("projects.addRepository")}
-            </Link>
+            <Link to="repositories">{t("projects.addRepository")}</Link>
           </Button>
         </div>
       )}
