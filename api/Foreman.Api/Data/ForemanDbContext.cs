@@ -229,6 +229,7 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
         {
             e.Property(w => w.Name).HasMaxLength(Worker.NameMaxLength);
             e.Property(w => w.TokenHash).HasMaxLength(32);
+            e.Property(w => w.DaemonVersion).HasMaxLength(Worker.DaemonVersionMaxLength);
             e.HasIndex(w => w.TokenHash).IsUnique();
             e.HasIndex(w => w.OwnerUserId);
             e.HasOne<User>().WithMany().HasForeignKey(w => w.OwnerUserId).OnDelete(DeleteBehavior.Restrict);

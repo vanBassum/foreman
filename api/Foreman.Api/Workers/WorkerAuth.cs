@@ -49,14 +49,26 @@ public sealed class WorkerTokenHandler(
         if (worker is null || worker.Owner.DisabledAt is not null)
             return AuthenticateResult.Fail("Unknown worker token.");
 
-        // Every request is a sign of life.
+        // Every request is a sign of life, and says which daemon version sent it.
         var now = clock.GetUtcNow().UtcDateTime;
+        var version = DaemonVersion(Request.Headers.UserAgent.ToString());
         await db.Workers.Where(w => w.Id == worker.Id)
-            .ExecuteUpdateAsync(s => s.SetProperty(w => w.LastSeenAt, now), Context.RequestAborted);
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.LastSeenAt, now)
+                .SetProperty(w => w.DaemonVersion, w => version ?? w.DaemonVersion), Context.RequestAborted);
 
         var principal = ForemanClaims.CreatePrincipal(worker.Owner, SchemeName);
         ((ClaimsIdentity)principal.Identity!).AddClaim(new Claim(WorkerIdClaim, worker.Id.ToString()));
         return AuthenticateResult.Success(new AuthenticationTicket(principal, SchemeName));
+    }
+
+    /// <summary>The version in a daemon's User-Agent (<c>foreman-worker/&lt;version&gt;</c>); null for anything else.</summary>
+    public static string? DaemonVersion(string userAgent)
+    {
+        const string Product = "foreman-worker/";
+        if (!userAgent.StartsWith(Product, StringComparison.Ordinal)) return null;
+        var version = userAgent[Product.Length..].Split(' ')[0];
+        return version.Length is > 0 and <= Worker.DaemonVersionMaxLength ? version : null;
     }
 
     public static Guid GetWorkerId(ClaimsPrincipal user) =>

@@ -137,6 +137,25 @@ public sealed class WorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_worker_shows_the_daemon_version_of_its_last_request()
+    {
+        var ann = await SignIn();
+        var token = await Pair(ann);
+        var workerId = (await Read<WorkspaceDto>(await Ui(HttpMethod.Get, "/api/workspace", ann))).Workers.Single().Id;
+        Assert.Null((await Worker(ann, workerId)).DaemonVersion);
+
+        var poll = new HttpRequestMessage(HttpMethod.Post, "/api/worker/poll") { Content = JsonContent.Create(new { capacity = 1 }) };
+        poll.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        poll.Headers.UserAgent.ParseAdd("foreman-worker/sha-50fef0c900e5");
+        Assert.True((await _client.SendAsync(poll)).IsSuccessStatusCode);
+        Assert.Equal("sha-50fef0c900e5", (await Worker(ann, workerId)).DaemonVersion);
+
+        // A request without the daemon's User-Agent leaves it as it was.
+        Assert.True((await Daemon("/api/worker/poll", token, new { capacity = 1 })).IsSuccessStatusCode);
+        Assert.Equal("sha-50fef0c900e5", (await Worker(ann, workerId)).DaemonVersion);
+    }
+
+    [Fact]
     public async Task The_worker_takes_a_session_up_and_the_conversation_goes_back_and_forth()
     {
         var ann = await SignIn();

@@ -49,6 +49,7 @@ public sealed record WorkerShareDto(
 /// <param name="MaxSessions">How many sessions may run on it at once, as its owner set it; null: as many as the worker itself asks for (<see cref="WorkerCapacity"/>).</param>
 /// <param name="WorkerCapacity">What the worker's own setting asks for (its Capacity); null until it has polled.</param>
 /// <param name="ActiveSessions">Sessions running (or waiting) on it now.</param>
+/// <param name="DaemonVersion">The version of its daemon at its last request; null before the first.</param>
 public sealed record WorkerDto(
     Guid Id,
     string Name,
@@ -57,7 +58,8 @@ public sealed record WorkerDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Owner = null,
     int? MaxSessions = null,
     int? WorkerCapacity = null,
-    int ActiveSessions = 0);
+    int ActiveSessions = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DaemonVersion = null);
 
 /// <summary>A session's working folder on a worker; <see cref="Branch"/> is the session's own branch in every repository.</summary>
 public sealed record CheckoutDto(Guid Id, Guid ProjectId, Guid WorkerId, string Branch, string Path);
@@ -286,6 +288,7 @@ public sealed partial class WorkspaceService(
                 w.OwnerUserId,
                 w.MaxSessions,
                 w.ReportedCapacity,
+                w.DaemonVersion,
                 Online = w.LastSeenAt != null && w.LastSeenAt >= online,
                 Active = db.AgentSessions.Count(s => s.WorkerId == w.Id
                     && (s.Status == AgentSessionStatus.Running || s.Status == AgentSessionStatus.Waiting)),
@@ -302,7 +305,8 @@ public sealed partial class WorkspaceService(
                 Owner: w.OwnerUserId == acting.UserId ? null : owners.GetValueOrDefault(w.OwnerUserId, "?"),
                 MaxSessions: w.MaxSessions,
                 WorkerCapacity: w.ReportedCapacity,
-                ActiveSessions: w.Active))
+                ActiveSessions: w.Active,
+                DaemonVersion: w.DaemonVersion))
             .ToList();
     }
 

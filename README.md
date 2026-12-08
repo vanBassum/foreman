@@ -178,7 +178,7 @@ What the agents use, per project, session, turn, worker and model: API requests 
 - **Stored raw.** `TelemetryEvents` holds an event's own figures: token counts per kind (cache writes split into 5 minutes and 1 hour where Claude Code says, otherwise of unknown TTL), model, speed, times, duration, request, prompt, session and subagent ids, status and error. The API too reads only the attributes it knows. What Claude Code says a request cost is kept as `ReportedCostUsd`, as Claude Code's figure, never used as the cost. An event the collector sends again is stored once; a request Claude Code itself reported twice stays twice, so that it can be found.
 - **Agent time.** At the end of a turn the daemon reports the turn's usage as Claude Code's stream gave it, and how long the agent was busy with it (`SessionTurns`). The sum of active turns, not the time a session was open.
 - **Analysis.** The views of schema `analysis` (`stacks/foreman/analysis.sql`): `requests` prices every request at the price valid when it was made (`analysis.model_prices`, by model, speed and date), `turns` puts a turn's stream usage next to its telemetry, `session_usage_check` a session's totals next to its turns, `duplicate_requests` and `errors`. Database role `foreman_grafana` reads that schema and nothing else, read-only.
-- **Dashboard.** For a Grafana, not one of its own: `stacks/foreman/grafana/` has the datasource (as `foreman_grafana`) and the dashboard to provision there, read-only.
+- **Dashboard.** In the shared Grafana at https://grafana.vanbassum.com (strato-stack `stacks/grafana/`, sign-in through Authentik, Admins only): folder Foreman, dashboard "Foreman telemetry", on datasource `foreman-analysis` as `foreman_grafana`, read-only.
 
 Limits:
 

@@ -180,6 +180,11 @@ public sealed class Worker
 
     /// <summary>How many sessions the daemon asked for at its last poll (its own Capacity setting).</summary>
     public int? ReportedCapacity { get; set; }
+
+    public const int DaemonVersionMaxLength = 64;
+
+    /// <summary>The daemon's version, from the User-Agent of its last request; null until it has sent one.</summary>
+    public string? DaemonVersion { get; set; }
 }
 
 /// <summary>
