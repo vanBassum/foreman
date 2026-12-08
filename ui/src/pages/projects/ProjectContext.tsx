@@ -135,13 +135,11 @@ function EnvironmentBlock({ project }: { project: Project }) {
   )
 }
 
-/** The workers the project's sessions can run on: the user's own and those lent to it. */
+/** The workers the user may run the project's sessions on: their own and those shared with them in it. */
 function WorkersBlock({ project }: { project: Project }) {
   const { t } = useTranslation()
   const { workers } = useWorkspace()
-  const usable = workers.filter(
-    (w) => w.mine || project.lentWorkers.includes(w.id)
-  )
+  const usable = workers.filter((w) => project.usableWorkers.includes(w.id))
   return (
     <Block title={t("project.context.workers")}>
       {usable.length === 0 ? (

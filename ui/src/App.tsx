@@ -18,6 +18,7 @@ const ProjectRepositories = lazy(
   () => import("./pages/projects/ProjectRepositories")
 )
 const ProjectPeople = lazy(() => import("./pages/projects/ProjectPeople"))
+const ProjectRunners = lazy(() => import("./pages/projects/ProjectRunners"))
 const ProjectSessions = lazy(() => import("./pages/projects/ProjectSessions"))
 const ProjectGoals = lazy(() => import("./pages/projects/ProjectGoals"))
 const ProjectSettings = lazy(() => import("./pages/projects/ProjectSettings"))
@@ -94,6 +95,7 @@ export default function App() {
                 <Route index element={<ProjectGeneral />} />
                 <Route path="repositories" element={<ProjectRepositories />} />
                 <Route path="people" element={<ProjectPeople />} />
+                <Route path="runners" element={<ProjectRunners />} />
               </Route>
               {/* Where these were before they moved under Settings. */}
               <Route

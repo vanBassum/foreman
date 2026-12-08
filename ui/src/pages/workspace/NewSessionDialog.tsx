@@ -65,11 +65,11 @@ export const ANY_WORKER = "any"
 /** No goal chosen. */
 export const NO_GOAL = "none"
 
-/** The user's own workers, and those lent to the project. */
+/** The workers the user may run sessions of the project on: their own, and those shared with them in it. */
 function useUsableWorkers(projectId: string) {
   const { projects, workers } = useWorkspace()
-  const lent = projects.find((p) => p.id === projectId)?.lentWorkers ?? []
-  return workers.filter((w) => w.mine || lent.includes(w.id))
+  const usable = projects.find((p) => p.id === projectId)?.usableWorkers ?? []
+  return workers.filter((w) => usable.includes(w.id))
 }
 
 /** The goals of the project still to reach, and the one chosen. */

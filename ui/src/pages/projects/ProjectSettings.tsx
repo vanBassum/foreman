@@ -3,6 +3,7 @@ import {
   FolderGit2,
   LogOut,
   Pencil,
+  Server,
   Settings2,
   Trash2,
   Users,
@@ -30,7 +31,7 @@ import { useProject } from "./ProjectLayout"
 
 /* -------------------------------------------------------------------------- */
 /*  What a project is set up with, and rarely changes: its name, its          */
-/*  repositories and the people it is shared with.                            */
+/*  repositories, the people it is shared with and the runners shared in it.  */
 /* -------------------------------------------------------------------------- */
 
 const PAGES: { to: string; labelKey: TranslationKey; icon: typeof Users }[] = [
@@ -41,6 +42,7 @@ const PAGES: { to: string; labelKey: TranslationKey; icon: typeof Users }[] = [
     icon: FolderGit2,
   },
   { to: "people", labelKey: "project.tabs.people", icon: Users },
+  { to: "runners", labelKey: "project.tabs.runners", icon: Server },
 ]
 
 export default function ProjectSettings() {

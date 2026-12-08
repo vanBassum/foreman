@@ -76,16 +76,27 @@ export const removeMember = (projectId: string, userId: string) =>
     { method: "DELETE" }
   )
 
-/** Lends one of the user's workers to the project, or takes it back. */
-export const lendWorker = (
+/** With whom a worker is shared in a project: everyone in it, or only `members` (user ids). */
+export type ShareScope =
+  { allMembers: true } | { allMembers: false; members: string[] }
+
+const workerSharePath = (projectId: string, workerId: string) =>
+  `/api/projects/${encodeURIComponent(projectId)}/workers/${encodeURIComponent(workerId)}`
+
+/** Shares one of the user's workers in the project, or changes with whom; only its owner may. */
+export const shareWorker = (
   projectId: string,
   workerId: string,
-  lend: boolean
+  scope: ShareScope
 ) =>
-  apiFetch<Project>(
-    `/api/projects/${encodeURIComponent(projectId)}/workers/${encodeURIComponent(workerId)}`,
-    { method: lend ? "PUT" : "DELETE" }
-  )
+  apiFetch<Project>(workerSharePath(projectId, workerId), {
+    method: "PUT",
+    body: scope,
+  })
+
+/** Stops sharing the worker in the project: others' sessions there let go of it. */
+export const unshareWorker = (projectId: string, workerId: string) =>
+  apiFetch<Project>(workerSharePath(projectId, workerId), { method: "DELETE" })
 
 export interface RepositoryInput {
   /** Empty: the API takes the last part of the URL. */

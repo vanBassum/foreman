@@ -143,10 +143,7 @@ export default function EnvironmentPage() {
   const health = environmentHealth(environment, live)
   const worker = workers.find((w) => w.id === environment.workerId)
   const hosts = workers.filter(
-    (w) =>
-      w.mine ||
-      project.lentWorkers.includes(w.id) ||
-      w.id === environment.workerId
+    (w) => project.usableWorkers.includes(w.id) || w.id === environment.workerId
   )
 
   /** Runs a change; the API's refusal shows as a toast. Rejects, so a dialog stays open. */

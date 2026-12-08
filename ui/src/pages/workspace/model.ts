@@ -26,8 +26,25 @@ export interface Project {
   members: Member[]
   /** Whether the user owns it: only the owner renames, deletes or shares it. */
   mine: boolean
-  /** Workers lent to it: anyone in it can run sessions on them. */
-  lentWorkers: string[]
+  /** Workers their owners shared in it, each with everyone in it or with members named. */
+  sharedWorkers: WorkerShare[]
+  /** The workers the user may run its sessions on: their own and those shared with them here. */
+  usableWorkers: string[]
+}
+
+/**
+ * A worker its owner shared in one project, and in that one alone. By
+ * default a worker serves only its owner.
+ */
+export interface WorkerShare {
+  workerId: string
+  workerName: string
+  owner: Member
+  /** Everyone in the project, also who joins later; otherwise only `members`. */
+  allMembers: boolean
+  /** User ids; empty when `allMembers`. */
+  members: string[]
+  sharedAt: string
 }
 
 /** A machine that does the work (the daemon). */

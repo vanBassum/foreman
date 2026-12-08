@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/ConfirmDialog"
@@ -9,33 +9,24 @@ import { PersonAvatar } from "@/components/PersonAvatar"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Switch } from "@/components/ui/switch"
-import {
-  addMember,
-  lendWorker,
-  removeMember,
-  WORKSPACE_KEY,
-} from "@/pages/workspace/api"
+import { addMember, removeMember, WORKSPACE_KEY } from "@/pages/workspace/api"
 import type { Member } from "@/pages/workspace/model"
-import { useWorkspace } from "@/pages/workspace/WorkspaceProvider"
 import { useAuth } from "@/providers/AuthProvider"
 
 import { useSave } from "./ProjectForms"
 import { useProject } from "./ProjectLayout"
 
 /**
- * Who is in the project, and which of the user's workers it may use. The
- * owner shares it and takes people out; anyone lends their own workers.
+ * Who is in the project. The owner shares it and takes people out. Which
+ * runners they may use is set under Runners (ProjectRunners).
  */
 export default function ProjectPeople() {
   const { t } = useTranslation()
   const project = useProject()
   const { user } = useAuth()
-  const { workers } = useWorkspace()
   const queryClient = useQueryClient()
   const [email, setEmail] = useState("")
   const [takingOut, setTakingOut] = useState<Member | null>(null)
-  const ownWorkers = workers.filter((w) => w.mine)
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: WORKSPACE_KEY })
 
@@ -43,14 +34,7 @@ export default function ProjectPeople() {
     () => addMember(project.id, email.trim()),
     () => setEmail("")
   )
-  const lend = useMutation({
-    mutationFn: ({ workerId, on }: { workerId: string; on: boolean }) =>
-      lendWorker(project.id, workerId, on),
-    onSettled: refresh,
-    onError: () => toast.error(t("common.error")),
-  })
   const people = [project.owner, ...project.members]
-  const shared = project.members.length > 0 || !project.mine
 
   return (
     <PageBody>
@@ -135,35 +119,6 @@ export default function ProjectPeople() {
           </form>
         )}
       </Section>
-
-      {/* Lending only means something once there is someone to lend to. */}
-      {shared && ownWorkers.length > 0 && (
-        <Section
-          title={t("projects.lentWorkers")}
-          description={t("projects.lentHint")}
-        >
-          <ul className="flex max-w-2xl flex-col divide-y rounded-lg border">
-            {ownWorkers.map((w) => (
-              <li
-                key={w.id}
-                className="flex items-center justify-between gap-3 px-3 py-2 text-sm"
-              >
-                <span className="truncate">{w.name}</span>
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  {t("projects.lend")}
-                  <Switch
-                    checked={project.lentWorkers.includes(w.id)}
-                    disabled={lend.isPending}
-                    onCheckedChange={(on) =>
-                      lend.mutate({ workerId: w.id, on })
-                    }
-                  />
-                </label>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
 
       {takingOut && (
         <ConfirmDialog
