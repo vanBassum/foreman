@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState, type ReactNode } from "react"
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import {
   FolderGit2,
@@ -109,6 +109,14 @@ export default function ProjectLayout() {
     startNewSession,
   } = useWorkspace()
   const [contextOpen, setContextOpen] = useContextOpen()
+  const tabsRef = useRef<HTMLElement>(null)
+
+  // On a phone not every tab fits: keep the open one in sight.
+  useEffect(() => {
+    tabsRef.current
+      ?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }, [tabMatch?.params.tab, loaded])
 
   const project = projects.find((p) => p.id === projectId)
   if (!project) return loaded ? <Navigate to="/projects" replace /> : null
@@ -180,6 +188,7 @@ export default function ProjectLayout() {
 
         {/* The project's parts; on a phone the row scrolls sideways if it must. */}
         <nav
+          ref={tabsRef}
           aria-label={t("project.sections")}
           className="-mx-2 flex gap-1 overflow-x-auto"
         >
