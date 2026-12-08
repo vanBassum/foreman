@@ -80,14 +80,15 @@ public sealed record EnvironmentRepositoryReport(Guid Id, string? Commit, string
 /// <summary>
 /// An environment as this worker runs it. <see cref="Generation"/>: the one
 /// it switched to (Running), tried and went back from (Failed), or is
-/// switching to (Applying).
+/// switching to (Applying). <see cref="Folder"/>: where it runs on this worker.
 /// </summary>
 public sealed record EnvironmentReport(
     Guid ProjectId,
     int Generation,
     EnvironmentState State,
     string? Error,
-    IReadOnlyList<EnvironmentRepositoryReport> Repositories);
+    IReadOnlyList<EnvironmentRepositoryReport> Repositories,
+    string? Folder = null);
 
 /// <summary>Where a change a session asked of its project's environment runs: on this worker (<see cref="Here"/>), or on <see cref="WorkerName"/>.</summary>
 public sealed record EnvironmentHost(bool Here, string? WorkerName, int Generation);

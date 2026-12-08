@@ -62,6 +62,7 @@ public sealed class SessionFolders(DaemonOptions options, ILogger<SessionFolders
                 gate.Release();
             }
         }
+        VsCodeWorkspace.Write(folder, logger);
         return (folder, branch);
     }
 

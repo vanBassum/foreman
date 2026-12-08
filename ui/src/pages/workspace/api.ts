@@ -11,6 +11,7 @@ import type {
   Project,
   Repository,
   Session,
+  VsCode,
   Worker,
   Workspace,
 } from "./model"
@@ -243,6 +244,16 @@ export const deleteSession = (id: string) =>
 
 export const deleteGoal = (id: string) =>
   apiFetch<void>(`/api/goals/${encodeURIComponent(id)}`, { method: "DELETE" })
+
+/* ------------------------------ open in VS Code ----------------------------- */
+
+export const sessionVsCode = (sessionId: string) =>
+  apiFetch<VsCode>(`/api/sessions/${encodeURIComponent(sessionId)}/vscode`)
+
+export const environmentVsCode = (projectId: string) =>
+  apiFetch<VsCode>(
+    `/api/projects/${encodeURIComponent(projectId)}/environment/vscode`
+  )
 
 /* ------------------------- the project's environment ------------------------ */
 

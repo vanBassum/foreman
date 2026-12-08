@@ -193,6 +193,9 @@ public sealed class EnvironmentStore(ForemanDbContext db, TimeProvider clock, Wo
 
     public async Task<EnvironmentDto> Dto(Guid projectId, CancellationToken ct) => (await Dtos([projectId], ct))[0];
 
+    /// <summary>Where the environment runs on the worker, as its daemon last reported it; null if it did not say.</summary>
+    public string? Folder(Guid workerId, Guid projectId) => runtime.Of(workerId, projectId)?.Folder;
+
     private EnvironmentDto ToDto(Guid projectId, ProjectEnvironment? environment, IEnumerable<Repository> repositories)
     {
         var report = environment?.WorkerId is { } w ? runtime.Of(w, projectId) : null;

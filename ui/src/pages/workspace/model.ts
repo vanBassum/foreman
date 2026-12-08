@@ -72,6 +72,24 @@ export interface Checkout {
   path: string
 }
 
+/** What an open VS Code window would share the folder with. */
+export type VsCodeWarning = "agentActive" | "environmentSwitching"
+
+/**
+ * A checkout to open in VS Code on its worker: the folder, the workspace file
+ * the worker keeps beside it (one root per repository), and the vscode:// link
+ * to it, which opens only in a VS Code on that worker's machine.
+ */
+export interface VsCode {
+  workerId: string
+  workerName: string
+  workerOnline: boolean
+  folder: string
+  workspaceFile: string
+  uri: string
+  warning: VsCodeWarning | null
+}
+
 /**
  * Who acts in Foreman: a person, or an AI that a person connected over MCP
  * (it acts on their behalf). An orchestrator is just such an AI.

@@ -155,14 +155,14 @@ public sealed class EnvironmentRunner(SessionFolders folders, DevProcesses proce
 
     private async Task Apply(Slot environment, EnvironmentSpec spec, CancellationToken ct)
     {
+        var folder = folders.EnvironmentFolder(spec.ProjectName);
         EnvironmentReport before;
         lock (environment.Lock)
         {
             before = environment.Report;
-            environment.Report = before with { Generation = spec.Generation, State = EnvironmentState.Applying, Error = null };
+            environment.Report = before with { Generation = spec.Generation, State = EnvironmentState.Applying, Error = null, Folder = folder };
         }
         logger.LogInformation("Environment of {Project}: switching to generation {Generation}", spec.ProjectName, spec.Generation);
-        var folder = folders.EnvironmentFolder(spec.ProjectName);
         Directory.CreateDirectory(folder);
 
         // What runs now, to go back to: the commit of each repository, and the ref it came from.
@@ -193,6 +193,7 @@ public sealed class EnvironmentRunner(SessionFolders folders, DevProcesses proce
         {
             error = e.Message;
         }
+        VsCodeWorkspace.Write(folder, logger);
 
         if (error is null)
         {
@@ -200,7 +201,7 @@ public sealed class EnvironmentRunner(SessionFolders folders, DevProcesses proce
             {
                 environment.Applied = spec;
                 environment.GoodProcesses = spec.Processes;
-                environment.Report = new EnvironmentReport(spec.ProjectId, spec.Generation, EnvironmentState.Running, null, now);
+                environment.Report = new EnvironmentReport(spec.ProjectId, spec.Generation, EnvironmentState.Running, null, now, folder);
             }
             logger.LogInformation("Environment of {Project}: runs generation {Generation}", spec.ProjectName, spec.Generation);
             return;
@@ -236,7 +237,7 @@ public sealed class EnvironmentRunner(SessionFolders folders, DevProcesses proce
         lock (environment.Lock)
         {
             environment.Applied = spec;
-            environment.Report = new EnvironmentReport(spec.ProjectId, spec.Generation, EnvironmentState.Failed, error, back);
+            environment.Report = new EnvironmentReport(spec.ProjectId, spec.Generation, EnvironmentState.Failed, error, back, folder);
         }
     }
 

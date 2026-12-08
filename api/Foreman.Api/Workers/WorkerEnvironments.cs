@@ -19,13 +19,15 @@ public sealed record EnvironmentRepositoryReportInput(Guid Id, string? Commit, s
 /// <summary>
 /// An environment as the daemon reports it in its poll. <see cref="Generation"/>:
 /// the generation it ran last (Running, Failed) or is switching to (Applying).
+/// <see cref="Folder"/>: where it runs on the worker; an older daemon does not say.
 /// </summary>
 public sealed record EnvironmentReportInput(
     Guid ProjectId,
     int Generation,
     EnvironmentState State,
     string? Error,
-    EnvironmentRepositoryReportInput[]? Repositories);
+    EnvironmentRepositoryReportInput[]? Repositories,
+    string? Folder = null);
 
 /// <summary>
 /// The environments on the workers, as their daemons last reported them. Kept
@@ -50,6 +52,7 @@ public sealed class WorkerEnvironments(TimeProvider clock)
             list[e.ProjectId] = e with
             {
                 Error = Cut(e.Error, Data.ProjectEnvironment.ErrorMaxLength),
+                Folder = e.Folder is { Length: <= Data.Checkout.PathMaxLength } ? e.Folder : null,
                 Repositories = (e.Repositories ?? []).Take(MaxRepositories)
                     .Select(r => new EnvironmentRepositoryReportInput(r.Id, Cut(r.Commit, CommitMaxLength), Cut(r.Ref, RefMaxLength)))
                     .ToArray(),

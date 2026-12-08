@@ -30,6 +30,7 @@ public sealed class Daemon(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         Directory.CreateDirectory(options.WorkDirectory);
+        VsCodeWorkspace.WriteAll(options, logger);
         while (!stoppingToken.IsCancellationRequested)
         {
             client.Token = (credentials.Load() ?? await Pair(stoppingToken)).Token;

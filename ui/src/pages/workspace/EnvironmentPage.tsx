@@ -56,6 +56,7 @@ import { ApiError } from "@/lib/api"
 
 import {
   addEnvironmentProcess,
+  environmentVsCode,
   refreshEnvironment,
   removeEnvironmentProcess,
   runInEnvironment,
@@ -79,6 +80,7 @@ import {
   ProcessDot,
 } from "./ProcessBits"
 import { Terminals } from "./ToolPanel"
+import { VsCodeButton } from "./VsCodeButton"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /* -------------------------------------------------------------------------- */
@@ -217,6 +219,12 @@ export default function EnvironmentPage() {
           <RefreshCw />
           {t("environment.update")}
         </Button>
+        {worker?.mine && (
+          <VsCodeButton
+            queryKey={["environment", project.id]}
+            load={() => environmentVsCode(project.id)}
+          />
+        )}
         <Button size="sm" onClick={() => setRunning("all")}>
           <GitBranch />
           {t("environment.run")}
