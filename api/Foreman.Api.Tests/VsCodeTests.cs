@@ -90,7 +90,7 @@ public sealed class VsCodeTests : IDisposable
         Assert.Equal(("desk", true), (open.WorkerName, open.WorkerOnline));
         Assert.Equal(@"C:\Users\Ann Smith\foreman-work\foreman\ab12cd34", open.Folder);
         Assert.Equal(@"C:\Users\Ann Smith\foreman-work\foreman\ab12cd34.code-workspace", open.WorkspaceFile);
-        Assert.Equal("vscode://file/C:/Users/Ann%20Smith/foreman-work/foreman/ab12cd34.code-workspace", open.Uri);
+        Assert.Equal("vscode://file/C:/Users/Ann%20Smith/foreman-work/foreman/ab12cd34.code-workspace?windowId=_blank", open.Uri);
         Assert.Equal(VsCodeWarning.AgentActive, open.Warning);
 
         await Daemon($"/api/worker/sessions/{session.Id}/finish", token, new { handledThrough = job.Messages[^1].Id, failed = false });
@@ -126,7 +126,7 @@ public sealed class VsCodeTests : IDisposable
         };
         await Poll(token, [Report("applying")]);
         var switching = await Read<VsCodeDto>(await Ui(HttpMethod.Get, path, ann));
-        Assert.Equal(("vscode://file/D:/work/game/main.code-workspace", VsCodeWarning.EnvironmentSwitching), (switching.Uri, switching.Warning));
+        Assert.Equal(("vscode://file/D:/work/game/main.code-workspace?windowId=_blank", VsCodeWarning.EnvironmentSwitching), (switching.Uri, switching.Warning));
 
         await Poll(token, [Report("running")]);
         var open = await Read<VsCodeDto>(await Ui(HttpMethod.Get, path, ann));

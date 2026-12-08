@@ -69,12 +69,19 @@ public sealed partial class WorkspaceService
     {
         var file = VsCodeLinks.WorkspaceFile(folder);
         var uri = VsCodeLinks.FileUri(file) ?? throw WorkspaceException.Conflict("folder_not_local");
-        return new VsCodeDto(worker.Id, worker.Name, worker.LastSeenAt > Now - OnlineWindow, folder, file, uri, warning);
+        return new VsCodeDto(worker.Id, worker.Name, worker.LastSeenAt > Now - OnlineWindow, folder, file,
+            uri + VsCodeLinks.NewWindow, warning);
     }
 }
 
 public static class VsCodeLinks
 {
+    /// <summary>
+    /// Opens the link in a window of its own: without it VS Code may replace
+    /// the workspace of the window last used, where other work is open.
+    /// </summary>
+    public const string NewWindow = "?windowId=_blank";
+
     /// <summary>
     /// The workspace file the worker keeps beside a checkout folder
     /// (daemon/Foreman.Daemon/VsCodeWorkspace.cs): keep the two alike.
