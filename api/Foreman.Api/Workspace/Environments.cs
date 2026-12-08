@@ -228,7 +228,7 @@ public sealed class EnvironmentStore(ForemanDbContext db, TimeProvider clock, Wo
 
     /// <summary>
     /// The environments the worker is to run: those set to it, of projects its
-    /// owner is in or it is lent to.
+    /// owner is in or it is shared in.
     /// </summary>
     public async Task<List<EnvironmentSpecDto>> SpecsFor(Guid workerId, Guid ownerUserId, CancellationToken ct)
     {
@@ -340,7 +340,7 @@ public sealed class EnvironmentStore(ForemanDbContext db, TimeProvider clock, Wo
 /// <summary>
 /// Projects' development environments. Anyone in a project sees and changes
 /// its environment, as with its sessions; it runs on a worker of the user's
-/// own or one lent to the project.
+/// own or one shared with them in the project.
 /// </summary>
 public sealed partial class WorkspaceService
 {
@@ -437,11 +437,10 @@ public sealed partial class WorkspaceService
         if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct)) throw WorkspaceException.NotFound("project");
     }
 
-    /// <summary>The user's own worker, or one lent to the project.</summary>
+    /// <summary>A worker the user may use in the project (<see cref="RunnerAccess"/>).</summary>
     private async Task CheckEnvironmentWorker(Acting acting, Guid projectId, Guid workerId, CancellationToken ct)
     {
-        if (!await Workers(acting).AnyAsync(x => x.Id == workerId, ct)
-            && !await db.ProjectWorkers.AnyAsync(pw => pw.ProjectId == projectId && pw.WorkerId == workerId, ct))
+        if (!await RunnerAccess.UsableBy(db, projectId, acting.UserId).AnyAsync(x => x.Id == workerId, ct))
             throw WorkspaceException.NotFound("worker");
     }
 }

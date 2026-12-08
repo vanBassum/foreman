@@ -135,8 +135,8 @@ public sealed class QueueDiagnostics(ForemanDbContext db, TimeProvider clock, Wo
     {
         if (candidates.Count == 0)
             return (null, "no_worker", pinnedTo is null
-                ? "No worker may take it up: the person who started it has no worker, and none is lent to its project."
-                : "It runs only on the worker that ran it before, and that worker's owner is no longer in its project.");
+                ? "No worker may take it up: the person who started it has no worker, and none is shared with them in its project."
+                : "It runs only on the worker that ran it before, and the person who started it may no longer use that worker in its project.");
 
         var fresh = clock.GetUtcNow() - Stale;
         var judged = candidates.Select(c =>

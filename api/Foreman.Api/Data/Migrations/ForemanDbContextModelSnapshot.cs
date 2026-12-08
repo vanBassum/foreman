@@ -581,6 +581,9 @@ namespace Foreman.Api.Data.Migrations
                     b.Property<Guid>("WorkerId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("AllMembers")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime>("LentAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -589,6 +592,27 @@ namespace Foreman.Api.Data.Migrations
                     b.HasIndex("WorkerId");
 
                     b.ToTable("ProjectWorkers");
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.ProjectWorkerUser", b =>
+                {
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("ProjectId", "WorkerId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("ProjectWorkerUsers");
                 });
 
             modelBuilder.Entity("Foreman.Api.Data.Repository", b =>
@@ -1148,7 +1172,7 @@ namespace Foreman.Api.Data.Migrations
             modelBuilder.Entity("Foreman.Api.Data.ProjectWorker", b =>
                 {
                     b.HasOne("Foreman.Api.Data.Project", null)
-                        .WithMany("LentWorkers")
+                        .WithMany("WorkerShares")
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
@@ -1156,6 +1180,21 @@ namespace Foreman.Api.Data.Migrations
                     b.HasOne("Foreman.Api.Data.Worker", null)
                         .WithMany()
                         .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.ProjectWorkerUser", b =>
+                {
+                    b.HasOne("Foreman.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Foreman.Api.Data.ProjectWorker", null)
+                        .WithMany("Users")
+                        .HasForeignKey("ProjectId", "WorkerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
@@ -1253,16 +1292,21 @@ namespace Foreman.Api.Data.Migrations
 
             modelBuilder.Entity("Foreman.Api.Data.Project", b =>
                 {
-                    b.Navigation("LentWorkers");
-
                     b.Navigation("Members");
 
                     b.Navigation("Repositories");
+
+                    b.Navigation("WorkerShares");
                 });
 
             modelBuilder.Entity("Foreman.Api.Data.ProjectEnvironment", b =>
                 {
                     b.Navigation("Processes");
+                });
+
+            modelBuilder.Entity("Foreman.Api.Data.ProjectWorker", b =>
+                {
+                    b.Navigation("Users");
                 });
 
             modelBuilder.Entity("Foreman.Api.Data.SessionMessage", b =>

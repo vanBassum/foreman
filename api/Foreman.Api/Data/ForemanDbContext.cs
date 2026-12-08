@@ -20,6 +20,7 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<Repository> Repositories => Set<Repository>();
     public DbSet<ProjectMember> ProjectMembers => Set<ProjectMember>();
     public DbSet<ProjectWorker> ProjectWorkers => Set<ProjectWorker>();
+    public DbSet<ProjectWorkerUser> ProjectWorkerUsers => Set<ProjectWorkerUser>();
     public DbSet<Worker> Workers => Set<Worker>();
     public DbSet<WorkerPairing> WorkerPairings => Set<WorkerPairing>();
     public DbSet<Checkout> Checkouts => Set<Checkout>();
@@ -126,8 +127,16 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
         {
             e.HasKey(w => new { w.ProjectId, w.WorkerId });
             e.HasIndex(w => w.WorkerId);
-            e.HasOne<Project>().WithMany(p => p.LentWorkers).HasForeignKey(w => w.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Project>().WithMany(p => p.WorkerShares).HasForeignKey(w => w.ProjectId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<Worker>().WithMany().HasForeignKey(w => w.WorkerId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(w => w.Users).WithOne().HasForeignKey(u => new { u.ProjectId, u.WorkerId }).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<ProjectWorkerUser>(e =>
+        {
+            e.HasKey(u => new { u.ProjectId, u.WorkerId, u.UserId });
+            e.HasIndex(u => u.UserId);
+            e.HasOne<User>().WithMany().HasForeignKey(u => u.UserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         b.Entity<Repository>(e =>

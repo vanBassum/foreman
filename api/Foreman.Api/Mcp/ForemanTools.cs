@@ -108,7 +108,7 @@ public sealed class ForemanTools(
     public const string ServerInstructions =
         "Foreman runs coding-agent sessions in projects, on workers (machines). " +
         "A project holds git repositories; a session gets its own branch in each. " +
-        "A project can be shared with other people (share_project), and a worker lent to it (lend_worker). " +
+        "A project can be shared with other people (share_project), and a worker shared in it, with everyone or with members named (lend_worker); by default a worker serves only its owner. " +
         "Set up with create_project and add_repository; see the machines with list_workers. " +
         "Find work with list_projects and list_sessions, read a session with get_session, " +
         "start one with start_session, and pass on work with send_message (it also resumes an idle or failed session). " +
@@ -286,21 +286,32 @@ public sealed class ForemanTools(
         });
 
     [McpServerTool(Name = "lend_worker", Destructive = false),
-     Description("Lends one of the user's workers to a project they are in: anyone in the project can then run its sessions on it, " +
-                 "each session in its own folder and branch.")]
+     Description("Shares one of the user's workers in a project they are in, and in that project alone: with everyone in it, " +
+                 "or with the members named. They can then run their sessions of the project on it, each in its own folder and branch. " +
+                 "Again for a worker shared there already, it replaces with whom; sessions of those left out go on elsewhere at their next message. " +
+                 "By default a worker serves only its owner.")]
     public Task<ProjectDto> LendWorker(
         [Description("Project id or name.")] string project,
         [Description("Worker id or name.")] string worker,
+        [Description("E-mail addresses or ids of the members who may use it. Leave out to share it with everyone in the project.")]
+        string[]? members = null,
         CancellationToken ct = default) =>
         Run(async () =>
         {
             var acting = Acting;
-            return await workspace.LendWorker(acting, await workspace.ResolveProject(acting, project, ct),
-                (await workspace.ResolveWorker(acting, worker, ct)).Id, ct);
+            var found = await workspace.GetProject(acting, await workspace.ResolveProject(acting, project, ct), ct);
+            var workerId = (await workspace.ResolveWorker(acting, worker, ct)).Id;
+            if (members is not { Length: > 0 })
+                return await workspace.ShareWorker(acting, found.Id, workerId, allMembers: true, null, ct);
+            var people = found.Members.Append(found.Owner).ToList();
+            var ids = members.Select(m => people.FirstOrDefault(p =>
+                    string.Equals(p.Email, m.Trim(), StringComparison.OrdinalIgnoreCase) || p.Id.ToString() == m.Trim().ToLowerInvariant())?.Id
+                ?? throw WorkspaceException.NotFound("member")).ToList();
+            return await workspace.ShareWorker(acting, found.Id, workerId, allMembers: false, ids, ct);
         });
 
     [McpServerTool(Name = "take_back_worker", Destructive = true),
-     Description("Takes a lent worker back from a project. Others' sessions on it go on elsewhere at their next message.")]
+     Description("Stops sharing a worker in a project. Others' sessions on it go on elsewhere at their next message.")]
     public Task<ProjectDto> TakeBackWorker(
         [Description("Project id or name.")] string project,
         [Description("Worker id or name.")] string worker,
@@ -942,7 +953,7 @@ public sealed class ForemanTools(
         Run(async () => await workspace.RemoveEnvironmentProcess(Acting, await workspace.ResolveProject(Acting, project, ct), process, ct));
 
     [McpServerTool(Name = "set_environment_worker", Destructive = false),
-     Description("Sets the worker a project's environment runs on: one of the user's own, or one lent to the project. " +
+     Description("Sets the worker a project's environment runs on: one of the user's own, or one shared with them in the project. " +
                  "Its processes stop on the worker it ran on and start on the new one. Leave out worker to stop the environment.")]
     public Task<EnvironmentDto> SetEnvironmentWorker(
         [Description("The project (id or name).")] string project,

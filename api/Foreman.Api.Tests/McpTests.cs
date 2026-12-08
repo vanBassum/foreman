@@ -1182,9 +1182,15 @@ public class McpTests : IDisposable
         Assert.Contains("worker_not_found", await ToolError(bobs, "start_session", new { project = "SourFace", message = "Go.", worker = "anns-box" }));
 
         var lent = (await Tool(anns, "lend_worker", new { project = "SourFace", worker = "ANNS-BOX" }))!;
-        Assert.Equal([workerId], lent["lentWorkers"]!.AsArray().Select(w => w!.GetValue<Guid>()));
+        Assert.Equal([workerId], lent["sharedWorkers"]!.AsArray().Select(w => w!["workerId"]!.GetValue<Guid>()));
+        Assert.True(lent["sharedWorkers"]![0]!["allMembers"]!.GetValue<bool>());
         // Lending again changes nothing.
-        Assert.Single((await Tool(anns, "lend_worker", new { project = "SourFace", worker = workerId.ToString() }))!["lentWorkers"]!.AsArray());
+        Assert.Single((await Tool(anns, "lend_worker", new { project = "SourFace", worker = workerId.ToString() }))!["sharedWorkers"]!.AsArray());
+        // With members named: only them.
+        Assert.Contains("member_not_found", await ToolError(anns, "lend_worker", new { project = "SourFace", worker = "anns-box", members = new[] { "nobody@example.com" } }));
+        var named = (await Tool(anns, "lend_worker", new { project = "SourFace", worker = "anns-box", members = new[] { "BOB@example.com" } }))!["sharedWorkers"]![0]!;
+        Assert.False(named["allMembers"]!.GetValue<bool>());
+        Assert.Single(named["members"]!.AsArray());
 
         // Bob runs a session on it now, but cannot take it back.
         var session = (await Tool(bobs, "start_session", new { project = "SourFace", message = "Go.", worker = "anns-box" }))!;
@@ -1194,7 +1200,7 @@ public class McpTests : IDisposable
 
         // Taken back: the session lets go of it, and Bob cannot start there again.
         var back = (await Tool(anns, "take_back_worker", new { project = "SourFace", worker = "anns-box" }))!;
-        Assert.Empty(back["lentWorkers"]!.AsArray());
+        Assert.Empty(back["sharedWorkers"]!.AsArray());
         Assert.Null((await Tool(bobs, "get_session", new { sessionId }))!["session"]!["workerId"]);
         Assert.Contains("worker_not_found", await ToolError(bobs, "start_session", new { project = "SourFace", message = "Again.", worker = "anns-box" }));
     }

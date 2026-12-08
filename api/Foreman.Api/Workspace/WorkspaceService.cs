@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
@@ -21,7 +22,8 @@ public sealed record MemberDto(Guid Id, string Name, string Email);
 
 /// <param name="Mine">Whether the user owns it: only the owner renames or deletes it and says who is in it.</param>
 /// <param name="Members">Who the owner shared it with.</param>
-/// <param name="LentWorkers">Workers their owners lent to it: anyone in it can run sessions on them.</param>
+/// <param name="SharedWorkers">Workers their owners shared in it, and with whom.</param>
+/// <param name="UsableWorkers">The workers the user may run its sessions on: their own, and those shared with them in it.</param>
 public sealed record ProjectDto(
     Guid Id,
     string Name,
@@ -29,7 +31,19 @@ public sealed record ProjectDto(
     MemberDto Owner,
     IReadOnlyList<MemberDto> Members,
     bool Mine,
-    IReadOnlyList<Guid> LentWorkers);
+    IReadOnlyList<WorkerShareDto> SharedWorkers,
+    IReadOnlyList<Guid> UsableWorkers);
+
+/// <summary>A worker its owner shared in a project (see <see cref="RunnerAccess"/>).</summary>
+/// <param name="AllMembers">Everyone in the project may use it, also who joins later.</param>
+/// <param name="Members">Otherwise, who in the project may (user ids, of <see cref="ProjectDto.Members"/> or its owner).</param>
+public sealed record WorkerShareDto(
+    Guid WorkerId,
+    string WorkerName,
+    MemberDto Owner,
+    bool AllMembers,
+    IReadOnlyList<Guid> Members,
+    DateTime SharedAt);
 
 /// <param name="Mine">The user's own. Otherwise it is someone's in a shared project (<see cref="Owner"/>): lent to it, or running a session of it.</param>
 /// <param name="MaxSessions">How many sessions may run on it at once, as its owner set it; null: as many as the worker itself asks for (<see cref="WorkerCapacity"/>).</param>
@@ -182,9 +196,9 @@ public sealed record Acting(Guid UserId, string? Client)
 ///
 /// Every call takes who acts, and sees only the projects that user owns or is
 /// a member of, and what is in them. Workers stay their owner's: others see
-/// one only when it is lent to a project of theirs or runs a session of it,
-/// and may then run sessions of that project on it and open its apps, never
-/// manage it. What a user may not see is answered as not found, so its
+/// one only when it is shared in a project of theirs or runs a session of it,
+/// and open its apps; they run sessions on it only as <see cref="RunnerAccess"/>
+/// allows, and never manage it. What a user may not see is answered as not found, so its
 /// existence does not leak.
 /// </summary>
 public sealed partial class WorkspaceService(
@@ -225,7 +239,7 @@ public sealed partial class WorkspaceService(
     private IQueryable<Worker> Workers(Acting acting) =>
         db.Workers.Where(w => w.OwnerUserId == acting.UserId);
 
-    /// <summary>The user's own workers, and others' lent to a project of theirs or running a session of it.</summary>
+    /// <summary>The user's own workers, and others' shared in a project of theirs (with whomever) or running a session of it.</summary>
     private IQueryable<Worker> VisibleWorkers(Acting acting)
     {
         var projects = Projects(acting).Select(p => p.Id);
@@ -393,7 +407,8 @@ public sealed partial class WorkspaceService(
     }
 
     private static IQueryable<Project> WithDetails(IQueryable<Project> projects) =>
-        projects.Include(p => p.Repositories).Include(p => p.Members).Include(p => p.LentWorkers).AsSplitQuery();
+        projects.Include(p => p.Repositories).Include(p => p.Members)
+            .Include(p => p.WorkerShares).ThenInclude(s => s.Users).AsSplitQuery();
 
     private async Task<List<ProjectDto>> ToDtos(Acting acting, List<Project> projects, CancellationToken ct)
     {
@@ -401,14 +416,38 @@ public sealed partial class WorkspaceService(
         var people = await db.Users.Where(u => ids.Contains(u.Id))
             .ToDictionaryAsync(u => u.Id, u => new MemberDto(u.Id, u.DisplayName ?? u.Email, u.Email), ct);
         MemberDto Person(Guid id) => people.GetValueOrDefault(id) ?? new MemberDto(id, "?", "");
-        return projects.Select(p => new ProjectDto(
-            p.Id,
-            p.Name,
-            p.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList(),
-            Person(p.OwnerUserId),
-            p.Members.OrderBy(m => m.AddedAt).Select(m => Person(m.UserId)).ToList(),
-            p.OwnerUserId == acting.UserId,
-            p.LentWorkers.Select(w => w.WorkerId).ToList())).ToList();
+        var sharedIds = projects.SelectMany(p => p.WorkerShares.Select(s => s.WorkerId)).Distinct().ToList();
+        var shared = await db.Workers.Where(w => sharedIds.Contains(w.Id))
+            .ToDictionaryAsync(w => w.Id, w => new { w.Name, w.OwnerUserId }, ct);
+        var own = await Workers(acting).Select(w => w.Id).ToListAsync(ct);
+        return projects.Select(p =>
+        {
+            bool InProject(Guid userId) => p.OwnerUserId == userId || p.Members.Any(m => m.UserId == userId);
+            // A share whose owner left is taken back with them; skipped here all the same.
+            var shares = p.WorkerShares.Where(s => shared.ContainsKey(s.WorkerId) && InProject(shared[s.WorkerId].OwnerUserId)).ToList();
+            // RunnerAccess.UsableBy, for the user, on what is loaded already.
+            var usable = own.Concat(shares
+                    .Where(s => s.AllMembers || s.Users.Any(u => u.UserId == acting.UserId))
+                    .Select(s => s.WorkerId))
+                .Distinct().ToList();
+            return new ProjectDto(
+                p.Id,
+                p.Name,
+                p.Repositories.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Select(r => new RepositoryDto(r.Id, r.Name, r.Url)).ToList(),
+                Person(p.OwnerUserId),
+                p.Members.OrderBy(m => m.AddedAt).Select(m => Person(m.UserId)).ToList(),
+                p.OwnerUserId == acting.UserId,
+                shares.OrderBy(s => shared[s.WorkerId].Name, StringComparer.CurrentCultureIgnoreCase)
+                    .Select(s => new WorkerShareDto(
+                        s.WorkerId,
+                        shared[s.WorkerId].Name,
+                        Person(shared[s.WorkerId].OwnerUserId),
+                        s.AllMembers,
+                        s.AllMembers ? [] : s.Users.OrderBy(u => u.AddedAt).Select(u => u.UserId).ToList(),
+                        s.LentAt))
+                    .ToList(),
+                usable);
+        }).ToList();
     }
 
     /// <summary>Newest change first.</summary>
@@ -499,7 +538,10 @@ public sealed partial class WorkspaceService(
 
     /// <summary>
     /// The owner takes a member out, or a member leaves. Their workers leave the
-    /// project with them: its sessions on those go on elsewhere at their next message.
+    /// project with them, and so do they from the workers shared with them by
+    /// name. The project's sessions on their workers, and theirs on anyone's,
+    /// let go of the worker: they go on elsewhere at their next message, as far
+    /// as <see cref="RunnerAccess"/> lets them.
     /// </summary>
     public async Task RemoveMember(Acting acting, Guid projectId, Guid userId, CancellationToken ct)
     {
@@ -511,51 +553,95 @@ public sealed partial class WorkspaceService(
 
         var theirs = await db.Workers.Where(w => w.OwnerUserId == userId).Select(w => w.Id).ToListAsync(ct);
         await db.ProjectWorkers.Where(pw => pw.ProjectId == projectId && theirs.Contains(pw.WorkerId)).ExecuteDeleteAsync(ct);
-        await Release(projectId, theirs, keepStartedBy: null, ct);
+        await db.ProjectWorkerUsers.Where(u => u.ProjectId == projectId && u.UserId == userId).ExecuteDeleteAsync(ct);
+        // A share with them alone would now be with no one.
+        await db.ProjectWorkers.Where(pw => pw.ProjectId == projectId && !pw.AllMembers && !pw.Users.Any()).ExecuteDeleteAsync(ct);
+        var workers = await db.AgentSessions
+            .Where(s => s.ProjectId == projectId && s.StartedByUserId == userId && s.WorkerId != null)
+            .Select(s => s.WorkerId!.Value).Distinct().ToListAsync(ct);
+        await Release(projectId, theirs.Union(workers).ToList(), s => s.StartedByUserId == userId || theirs.Contains(s.WorkerId!.Value), ct);
         db.ProjectMembers.Remove(member);
         audit.Add(AuditTypes.ProjectUnshared, acting.UserId, detail: $"project={projectId} member={userId}");
         await db.SaveChangesAsync(ct);
     }
 
-    /// <summary>Lends one of the user's workers to a project they are in: anyone in it may run its sessions there.</summary>
-    public async Task<ProjectDto> LendWorker(Acting acting, Guid projectId, Guid workerId, CancellationToken ct)
+    /// <summary>
+    /// The owner of a worker shares it in a project they are in: with everyone
+    /// in it, or with <paramref name="memberIds"/> of it alone. Again for a
+    /// worker shared there already, it replaces with whom. Sessions on it
+    /// whose starter may no longer use it let go of it, as with <see cref="TakeBackWorker"/>.
+    /// </summary>
+    public async Task<ProjectDto> ShareWorker(Acting acting, Guid projectId, Guid workerId, bool allMembers, IReadOnlyCollection<Guid>? memberIds,
+        CancellationToken ct)
     {
-        await CheckLending(acting, projectId, workerId, ct);
-        if (!await db.ProjectWorkers.AnyAsync(pw => pw.ProjectId == projectId && pw.WorkerId == workerId, ct))
+        await CheckSharing(acting, projectId, workerId, ct);
+        var users = allMembers ? [] : await ValidShareMembers(acting, projectId, memberIds, ct);
+        var share = await db.ProjectWorkers.Include(pw => pw.Users)
+            .SingleOrDefaultAsync(pw => pw.ProjectId == projectId && pw.WorkerId == workerId, ct);
+        if (share is null)
         {
-            db.ProjectWorkers.Add(new ProjectWorker { ProjectId = projectId, WorkerId = workerId, LentAt = Now });
-            await db.SaveChangesAsync(ct);
+            share = new ProjectWorker { ProjectId = projectId, WorkerId = workerId, LentAt = Now };
+            db.ProjectWorkers.Add(share);
         }
+        share.AllMembers = allMembers;
+        share.Users.RemoveAll(u => !users.Contains(u.UserId));
+        foreach (var id in users.Where(id => share.Users.All(u => u.UserId != id)))
+            share.Users.Add(new ProjectWorkerUser { ProjectId = projectId, WorkerId = workerId, UserId = id, AddedAt = Now });
+        audit.Add(AuditTypes.WorkerShared, acting.UserId,
+            detail: $"project={projectId} worker={workerId} with={(allMembers ? "everyone" : string.Join(',', users))}");
+        await db.SaveChangesAsync(ct);
+
+        var mayStay = db.AgentSessions.Where(RunnerAccess.MayRunOn(db, workerId, acting.UserId)).Select(s => s.Id);
+        await Release(projectId, [workerId], s => !mayStay.Contains(s.Id), ct);
         return await GetProject(acting, projectId, ct);
     }
 
-    /// <summary>Takes a lent worker back: others' sessions of the project on it go on elsewhere at their next message.</summary>
+    /// <summary>Takes a shared worker back: others' sessions of the project on it go on elsewhere at their next message.</summary>
     public async Task<ProjectDto> TakeBackWorker(Acting acting, Guid projectId, Guid workerId, CancellationToken ct)
     {
-        await CheckLending(acting, projectId, workerId, ct);
-        await db.ProjectWorkers.Where(pw => pw.ProjectId == projectId && pw.WorkerId == workerId).ExecuteDeleteAsync(ct);
-        await Release(projectId, [workerId], keepStartedBy: acting.UserId, ct);
+        await CheckSharing(acting, projectId, workerId, ct);
+        if (await db.ProjectWorkers.Where(pw => pw.ProjectId == projectId && pw.WorkerId == workerId).ExecuteDeleteAsync(ct) > 0)
+        {
+            audit.Add(AuditTypes.WorkerUnshared, acting.UserId, detail: $"project={projectId} worker={workerId}");
+            await db.SaveChangesAsync(ct);
+        }
+        var owner = acting.UserId;
+        await Release(projectId, [workerId], s => s.StartedByUserId != owner, ct);
         return await GetProject(acting, projectId, ct);
     }
 
-    private async Task CheckLending(Acting acting, Guid projectId, Guid workerId, CancellationToken ct)
+    /// <summary>Only a worker's owner shares it, and only in a project they are in themselves.</summary>
+    private async Task CheckSharing(Acting acting, Guid projectId, Guid workerId, CancellationToken ct)
     {
         if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct)) throw WorkspaceException.NotFound("project");
         if (!await Workers(acting).AnyAsync(w => w.Id == workerId, ct)) throw WorkspaceException.NotFound("worker");
     }
 
+    /// <summary>People of the project other than the worker's owner (who uses it anyway); at least one.</summary>
+    private async Task<HashSet<Guid>> ValidShareMembers(Acting acting, Guid projectId, IReadOnlyCollection<Guid>? memberIds, CancellationToken ct)
+    {
+        var ids = (memberIds ?? []).Where(id => id != acting.UserId).ToHashSet();
+        if (ids.Count == 0) throw WorkspaceException.Invalid("share_members_required");
+        var owner = await db.Projects.Where(p => p.Id == projectId).Select(p => p.OwnerUserId).SingleAsync(ct);
+        var members = await db.ProjectMembers.Where(m => m.ProjectId == projectId && ids.Contains(m.UserId)).CountAsync(ct);
+        if (members + (ids.Contains(owner) ? 1 : 0) != ids.Count) throw WorkspaceException.Invalid("share_member_not_in_project");
+        return ids;
+    }
+
     /// <summary>
-    /// Sessions of the project on these workers lose them, and their folders
-    /// there: a new message queues them for another worker. One that was
-    /// running fails. Folders no session uses any more are forgotten. The
-    /// agent's conversation goes on on the other worker when Foreman kept it
-    /// (Transcripts); else that worker starts a new one.
+    /// Sessions of the project on these workers that <paramref name="letGo"/>
+    /// picks lose them, and their folders there: a new message queues them for
+    /// another worker. One that was running fails. Folders on these workers no
+    /// session uses any more are forgotten. The agent's conversation goes on on
+    /// the other worker when Foreman kept it (Transcripts); else that worker
+    /// starts a new one.
     /// </summary>
-    private async Task Release(Guid projectId, List<Guid> workerIds, Guid? keepStartedBy, CancellationToken ct)
+    private async Task Release(Guid projectId, List<Guid> workerIds, Expression<Func<AgentSession, bool>> letGo, CancellationToken ct)
     {
         if (workerIds.Count == 0) return;
-        var sessions = db.AgentSessions.Where(s => s.ProjectId == projectId && s.WorkerId != null && workerIds.Contains(s.WorkerId.Value));
-        if (keepStartedBy is { } keep) sessions = sessions.Where(s => s.StartedByUserId != keep);
+        var sessions = db.AgentSessions
+            .Where(s => s.ProjectId == projectId && s.WorkerId != null && workerIds.Contains(s.WorkerId.Value))
+            .Where(letGo);
         await sessions.ExecuteUpdateAsync(u => u
             .SetProperty(s => s.WorkerId, (Guid?)null)
             .SetProperty(s => s.CheckoutId, (Guid?)null)
@@ -741,7 +827,7 @@ public sealed partial class WorkspaceService(
     /// Starts a session with its first message. It is queued until a worker takes
     /// it up. Without a title, the first line of the message becomes the title.
     /// </summary>
-    /// <param name="workerId">The worker that must do it; null for whichever comes first of the user's own and those lent to the project.</param>
+    /// <param name="workerId">The worker that must do it; null for whichever comes first of the user's own and those shared with them in the project.</param>
     /// <param name="goalId">A goal of the project the session works towards; null for none.</param>
     /// <param name="attachmentIds">The user's uploads to this project that go with the message; with any, the text may be empty.</param>
     public async Task<SessionDto> StartSession(Acting acting, Guid projectId, Guid? workerId, string? title, string? message, CancellationToken ct,
@@ -753,9 +839,7 @@ public sealed partial class WorkspaceService(
         var chosenEffort = AgentModels.ParseEffort(effort);
         if (!await Projects(acting).AnyAsync(p => p.Id == projectId, ct))
             throw WorkspaceException.NotFound("project");
-        // The user's own worker, or one lent to the project.
-        if (workerId is { } w && !await Workers(acting).AnyAsync(x => x.Id == w, ct)
-            && !await db.ProjectWorkers.AnyAsync(pw => pw.ProjectId == projectId && pw.WorkerId == w, ct))
+        if (workerId is { } w && !await RunnerAccess.UsableBy(db, projectId, acting.UserId).AnyAsync(x => x.Id == w, ct))
             throw WorkspaceException.NotFound("worker");
         if (goalId is { } g && !await db.Goals.AnyAsync(x => x.Id == g && x.ProjectId == projectId, ct))
             throw WorkspaceException.NotFound("goal");

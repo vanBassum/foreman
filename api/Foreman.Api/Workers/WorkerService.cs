@@ -229,9 +229,8 @@ public sealed partial class WorkerService(ForemanDbContext db, TimeProvider cloc
     /// <summary>
     /// The daemon's heartbeat. Sessions this worker had running that the daemon
     /// no longer runs (it restarted) are queued again; then it takes queued
-    /// sessions of projects its owner is in (those meant for this worker, and
-    /// those for any worker that its owner started or that are of a project it
-    /// is lent to) until as many run on it as it may run at once: the owner's
+    /// sessions it may run (<see cref="QueuedFor"/>) until as many run on it as
+    /// it may run at once: the owner's
     /// <see cref="Worker.MaxSessions"/>, or else the daemon's own
     /// <paramref name="capacity"/>. The rest stay queued. A lower limit lets
     /// running sessions finish; a higher one takes more at this poll.
@@ -295,18 +294,16 @@ public sealed partial class WorkerService(ForemanDbContext db, TimeProvider cloc
     }
 
     /// <summary>
-    /// The queued sessions a worker may take up, of whoever: those meant for
-    /// it, and those for any worker that its owner started or that are of a
-    /// project it is lent to, in projects its owner is in. It takes them
-    /// oldest change first (<see cref="AgentSession.UpdatedAt"/>, then id).
+    /// The queued sessions a worker may take up: those meant for it or for any
+    /// worker, whose starter may use it in their project (<see cref="RunnerAccess"/>).
+    /// Checked here too, for a session meant for it: what it was meant for
+    /// may have been taken back since. It takes them oldest change first
+    /// (<see cref="AgentSession.UpdatedAt"/>, then id).
     /// </summary>
     public static IQueryable<AgentSession> QueuedFor(ForemanDbContext db, Guid workerId, Guid ownerUserId) =>
-        db.AgentSessions.Where(s => s.Status == AgentSessionStatus.Queued
-            && (s.WorkerId == workerId
-                || (s.WorkerId == null && (s.StartedByUserId == ownerUserId
-                    || db.ProjectWorkers.Any(pw => pw.ProjectId == s.ProjectId && pw.WorkerId == workerId))))
-            && db.Projects.Any(p => p.Id == s.ProjectId
-                && (p.OwnerUserId == ownerUserId || p.Members.Any(m => m.UserId == ownerUserId))));
+        db.AgentSessions
+            .Where(s => s.Status == AgentSessionStatus.Queued && (s.WorkerId == workerId || s.WorkerId == null))
+            .Where(RunnerAccess.MayRunOn(db, workerId, ownerUserId));
 
     /// <param name="attachments">Whether the daemon receives attachments; an older one gets their names in the text instead, so the agent knows.</param>
     /// <param name="transcripts">Whether the daemon gets the agent's conversation back from Foreman when it is not on the worker.</param>

@@ -25,6 +25,12 @@ public sealed record GoalInput(string? Title, string? Description, GoalStatus? S
 /// <summary><see cref="AttachmentIds"/>: uploads to the session's project that go with it; with any, the text may be empty.</summary>
 public sealed record SendInput(string? Text, Guid[]? AttachmentIds = null);
 
+/// <summary>
+/// With whom a worker is shared in a project: everyone in it (also without a
+/// body), or only <see cref="Members"/>, by user id.
+/// </summary>
+public sealed record WorkerShareInput(bool? AllMembers, Guid[]? Members);
+
 /// <summary>Null: the environment runs nowhere.</summary>
 public sealed record EnvironmentWorkerInput(Guid? WorkerId);
 
@@ -93,9 +99,11 @@ public static class WorkspaceEndpoints
             })
             .WithName("Project_RemoveMember");
 
-        group.MapPut("/projects/{id:guid}/workers/{workerId:guid}", async (Guid id, Guid workerId, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
-                Results.Ok(await ws.LendWorker(Acting.From(http.User), id, workerId, ct)))
-            .WithName("Project_LendWorker")
+        // Shares one of the user's workers in the project, or changes with whom.
+        group.MapPut("/projects/{id:guid}/workers/{workerId:guid}", async (Guid id, Guid workerId, WorkerShareInput? input, HttpContext http,
+                    WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.ShareWorker(Acting.From(http.User), id, workerId, input?.AllMembers ?? true, input?.Members, ct)))
+            .WithName("Project_ShareWorker")
             .Produces<ProjectDto>();
 
         group.MapDelete("/projects/{id:guid}/workers/{workerId:guid}", async (Guid id, Guid workerId, HttpContext http, WorkspaceService ws, CancellationToken ct) =>

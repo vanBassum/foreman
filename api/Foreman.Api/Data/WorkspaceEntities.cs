@@ -2,8 +2,9 @@ namespace Foreman.Api.Data;
 
 // The workspace: projects, the workers that do the work, their checkouts, and
 // the coding-agent sessions in them. A user sees the projects they own or are
-// a member of, and the sessions in those; workers stay their owner's, unless
-// lent to a project. All timestamps are UTC.
+// a member of, and the sessions in those. Everyone runs sessions on their own
+// workers only, unless an owner shares one in a project (ProjectWorker). All
+// timestamps are UTC.
 
 public sealed class Project
 {
@@ -24,8 +25,8 @@ public sealed class Project
     /// <summary>Who works in it besides the owner: they see and do everything in it but manage it.</summary>
     public List<ProjectMember> Members { get; set; } = [];
 
-    /// <summary>Workers their owners lent to the project: anyone in it can run sessions on them.</summary>
-    public List<ProjectWorker> LentWorkers { get; set; } = [];
+    /// <summary>Workers their owners shared in the project, with everyone in it or some of them.</summary>
+    public List<ProjectWorker> WorkerShares { get; set; } = [];
 }
 
 /// <summary>A user the owner shared the project with.</summary>
@@ -37,14 +38,32 @@ public sealed class ProjectMember
 }
 
 /// <summary>
-/// A worker its owner lent to a project they are in: sessions of the project,
-/// whoever started them, may run on it, each in its own folder and branch.
+/// A worker its owner shared in one project they are in: sessions of that
+/// project started by everyone in it (<see cref="AllMembers"/>), or else by the
+/// <see cref="Users"/> named, may run on it, each in its own folder and branch.
+/// Nothing carries over to the owner's other projects. Without one, a worker
+/// runs only its owner's sessions (Workspace.RunnerAccess).
 /// </summary>
 public sealed class ProjectWorker
 {
     public Guid ProjectId { get; set; }
     public Guid WorkerId { get; set; }
     public DateTime LentAt { get; set; }
+
+    /// <summary>Everyone in the project, also who joins later; false: only <see cref="Users"/>.</summary>
+    public bool AllMembers { get; set; }
+
+    /// <summary>Who may use it when not <see cref="AllMembers"/>; never empty then.</summary>
+    public List<ProjectWorkerUser> Users { get; set; } = [];
+}
+
+/// <summary>Someone in the project its owner shared a worker with by name.</summary>
+public sealed class ProjectWorkerUser
+{
+    public Guid ProjectId { get; set; }
+    public Guid WorkerId { get; set; }
+    public Guid UserId { get; set; }
+    public DateTime AddedAt { get; set; }
 }
 
 /// <summary>
