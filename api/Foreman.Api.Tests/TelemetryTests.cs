@@ -145,6 +145,21 @@ public sealed class TelemetryTests : IDisposable
     }
 
     [Fact]
+    public void A_token_fits_in_a_resource_attribute_and_only_reads_back_whole()
+    {
+        var tokens = _factory.Services.GetRequiredService<TelemetryTokens>();
+        var grant = new TelemetryGrant(Guid.NewGuid(), Guid.NewGuid(), long.MaxValue);
+
+        var token = tokens.Issue(grant);
+
+        Assert.InRange(token.Length, 1, TelemetryTokens.MaxLength);
+        Assert.Matches("^[A-Za-z0-9_-]+$", token);
+        Assert.Equal(grant, tokens.Read(token));
+        Assert.Null(tokens.Read(token[..^2] + (token[^2] == 'A' ? "B" : "A") + token[^1]));
+        Assert.Null(tokens.Read("not a token"));
+    }
+
+    [Fact]
     public async Task Without_an_endpoint_no_turn_sends_events()
     {
         using var factory = new ForemanApiFactory();
