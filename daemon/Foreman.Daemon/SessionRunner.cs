@@ -37,12 +37,13 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
             var files = await attachments.Save(job, folder, ct);
             // Without the conversation here (it ran on another worker, or is gone), and none in Foreman: a new one.
             var resume = job.AgentSessionId is { } id && await transcripts.Restore(job.SessionId, id, folder, ct) ? id : null;
-            var (failed, error, transcript) = await RunClaude(job, folder, branch, files, resume, ct, stop);
+            var (failed, error, transcript, agentTime) = await RunClaude(job, folder, branch, files, resume, ct, stop);
             var stopped = stop.IsCancellationRequested;
             // Before the turn is reported over: after that, Foreman no longer takes the files from this worker.
             await transcripts.Keep(job.SessionId, transcript.SessionId ?? resume, folder, ct);
             await client.Finish(job.SessionId, handled, transcript.SessionId ?? agentSessionId, failed && !stopped, stopped ? null : error, ct,
-                transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage, stopped);
+                transcript.ContextTokens, ContextWindow(transcript.ContextWindow, job.ContextLimit), transcript.Usage, stopped,
+                (long)agentTime.TotalMilliseconds);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -60,7 +61,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         }
     }
 
-    private async Task<(bool Failed, string? Error, AgentTranscript Transcript)> RunClaude(Job job, string folder, string branch,
+    /// <returns>AgentTime: how long Claude Code ran, start to exit; the agent time of the turn, without preparing its folder.</returns>
+    private async Task<(bool Failed, string? Error, AgentTranscript Transcript, TimeSpan AgentTime)> RunClaude(Job job, string folder, string branch,
         IReadOnlyDictionary<long, IReadOnlyList<SavedAttachment>> files, string? resume, CancellationToken ct,
         CancellationToken stop)
     {
@@ -87,6 +89,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         var startInfo = Processes.ClaudeStartInfo(options.Claude, arguments, folder);
         // Claude Code compacts the conversation before it grows past this; the variable wins over any settings file.
         if (job.ContextLimit is int limit and > 0) startInfo.Environment[AutoCompactWindowVariable] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (job.Telemetry is { } telemetry) ClaudeTelemetry.Apply(startInfo.Environment, telemetry);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         using var process = System.Diagnostics.Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Could not start {options.Claude.Command}.");
         using var kill = ct.Register(() => Processes.Kill(process));
@@ -106,6 +110,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
             usage.Observe(transcript.TakeUsage());
         }
         await process.WaitForExitAsync(CancellationToken.None);
+        var agentTime = System.Diagnostics.Stopwatch.GetElapsedTime(started);
         usage.TurnEnded();
         ct.ThrowIfCancellationRequested();
         if (transcript.Flush() is { } last) await Post(job.SessionId, last, transcript.ContextTokens, ct);
@@ -119,7 +124,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
                 : stderr.Length > 0 ? stderr[^Math.Min(stderr.Length, ErrorTailLength)..]
                 : $"Claude Code stopped with exit code {process.ExitCode}.";
         }
-        return (failed, error, transcript);
+        return (failed, error, transcript, agentTime);
     }
 
     /// <summary>

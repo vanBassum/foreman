@@ -168,6 +168,26 @@ The menu's foot shows how much of your Claude subscription's limits is used, as 
 - **Shown as it is.** A reading over 30 minutes old is marked stale; a window that started over since it was read shows no percentage until it is read again; a worker that reports nothing, or whose Claude Code gives no limits (an API key, an old version), says so.
 - Kept in memory only: the daemon sends its last reading with every poll.
 
+## Claude telemetry
+
+What the agents use, per project, session, turn, worker and model: API requests with their tokens (input, output, cache read, cache write), duration and time to first token, errors and retries, and the agent's active time per turn. It is measured, not priced: what a token costs is worked out apart, in the dashboard's database views.
+
+- **From Claude Code itself.** The daemon turns on Claude Code's OpenTelemetry log events for every turn (`ClaudeTelemetry` in the daemon): logs over OTLP/HTTP, no metrics or traces. It clears every `OTEL_` variable of the machine first and never turns on prompts, responses, tool details or raw API bodies. Nothing about requests, routing, retries or sign-in changes; there is no proxy.
+- **Per turn.** With a turn Foreman hands the daemon a token (Data Protection, three days), which Claude Code sends along as resource attribute `foreman.telemetry`. Foreman takes the session, worker and turn from the token alone, so an agent can only report on its own turn.
+- **Through a collector.** Claude Code posts to the collector (`stacks/foreman/otel-collector.yaml` in strato-stack), at `https://<host>/api/telemetry/v1/logs` with the collector's bearer token. It keeps the API, tool and prompt events, drops every attribute that is not on its list (prompt text, tool input, e-mail, account, host name) and passes the rest to the API's `POST /api/telemetry/v1/logs`, on the internal network only.
+- **Stored raw.** `TelemetryEvents` holds an event's own figures: token counts per kind (cache writes split into 5 minutes and 1 hour where Claude Code says, otherwise of unknown TTL), model, speed, times, duration, request, prompt, session and subagent ids, status and error. The API too reads only the attributes it knows. What Claude Code says a request cost is kept as `ReportedCostUsd`, as Claude Code's figure, never used as the cost. An event the collector sends again is stored once; a request Claude Code itself reported twice stays twice, so that it can be found.
+- **Agent time.** At the end of a turn the daemon reports the turn's usage as Claude Code's stream gave it, and how long the agent was busy with it (`SessionTurns`). The sum of active turns, not the time a session was open.
+- **Dashboard.** Grafana at `foreman-grafana.<domain>`, behind Authentik, read-only. It reads the views of schema `analysis` (`stacks/foreman/analysis.sql`): `requests` prices every request at the price valid when it was made (`analysis.model_prices`, by model, speed and date), `turns` puts a turn's stream usage next to its telemetry, `session_usage_check` a session's totals next to its turns, `duplicate_requests` and `errors`. Grafana's database role reads that schema and nothing else.
+
+Limits:
+
+- Costs are API list prices, not what a subscription is billed. The prices in `analysis.model_prices` are a starting point: check them against Anthropic's price list, and add a row with a new `valid_from` when a price changes, never change an old one.
+- Claude Code before 2.1.300 does not say a cache write's TTL. Those are priced as 5 minutes; `cost_if_1h_usd` is the upper bound.
+- Claude Code has no event for a turn; a turn is what Foreman handed out. Subagent ids come with 2.1.310.
+- Agent time includes Claude Code waiting on API retries and rate limits.
+- Claude Code sends its events every two seconds; what it had not sent when the process ended is lost. So are events while the collector or the API is down for longer than the collector retries.
+- Only sessions started after telemetry was turned on can match their totals.
+
 ## Apps on workers
 
 What an agent starts on a worker (a dev server on `localhost:5173`) opens in your browser through Foreman, without opening anything on the worker's network:
@@ -203,6 +223,8 @@ Locally nothing is needed: browsers resolve `*.localhost` themselves, and `Forwa
 | `ReverseProxy:KnownProxies`, `ReverseProxy:KnownNetworks` | Proxies trusted for `X-Forwarded-*` |
 | `Workers:DownloadPath` | The worker builds for download (default: `workers` next to the API; the image has them) |
 | `BlobStorage:S3:ServiceUrl`, `BlobStorage:S3:Bucket`, `BlobStorage:S3:AccessKey`, `BlobStorage:S3:SecretKey` | The S3-compatible object store for attachments and conversations (see "Durable storage"); the bucket must exist. Empty: none |
+| `Telemetry:LogsEndpoint` | The OTLP/HTTP logs URL Claude Code on the workers posts to: the collector (see "Claude telemetry"). Empty: no telemetry |
+| `Telemetry:CollectorToken` | The collector's bearer token, handed to the workers with each turn |
 
 In Docker these are environment variables with `__` for `:`, e.g. `ConnectionStrings__Foreman`, `Auth__Oidc__Authority`. Both images listen on port 8080; the API's health check is `GET /api/health`.
 

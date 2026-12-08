@@ -33,6 +33,8 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
     public DbSet<ProjectEnvironment> ProjectEnvironments => Set<ProjectEnvironment>();
     public DbSet<EnvironmentProcess> EnvironmentProcesses => Set<EnvironmentProcess>();
     public DbSet<SessionIntegration> SessionIntegrations => Set<SessionIntegration>();
+    public DbSet<TelemetryEvent> TelemetryEvents => Set<TelemetryEvent>();
+    public DbSet<SessionTurn> SessionTurns => Set<SessionTurn>();
 
     /// <summary>ASP.NET Core Data Protection keys (encrypt the session cookie). Shared by every API instance.</summary>
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -180,6 +182,36 @@ public sealed class ForemanDbContext(DbContextOptions<ForemanDbContext> options)
             e.HasOne<Worker>().WithMany().HasForeignKey(i => i.WorkerId).OnDelete(DeleteBehavior.Cascade);
             // Users are blocked, never deleted.
             e.HasOne<User>().WithMany().HasForeignKey(i => i.RequestedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        b.Entity<TelemetryEvent>(e =>
+        {
+            e.Property(t => t.DedupKey).HasMaxLength(64);
+            e.Property(t => t.Name).HasMaxLength(TelemetryEvent.NameMaxLength);
+            e.Property(t => t.AgentSessionId).HasMaxLength(TelemetryEvent.IdMaxLength);
+            e.Property(t => t.PromptId).HasMaxLength(TelemetryEvent.IdMaxLength);
+            e.Property(t => t.RequestId).HasMaxLength(TelemetryEvent.IdMaxLength);
+            e.Property(t => t.ClientRequestId).HasMaxLength(TelemetryEvent.IdMaxLength);
+            e.Property(t => t.AgentId).HasMaxLength(TelemetryEvent.IdMaxLength);
+            e.Property(t => t.ParentAgentId).HasMaxLength(TelemetryEvent.IdMaxLength);
+            e.Property(t => t.ClaudeCodeVersion).HasMaxLength(TelemetryEvent.NameMaxLength);
+            e.Property(t => t.Model).HasMaxLength(TelemetryEvent.IdMaxLength);
+            e.Property(t => t.QuerySource).HasMaxLength(TelemetryEvent.NameMaxLength);
+            e.Property(t => t.Speed).HasMaxLength(TelemetryEvent.NameMaxLength);
+            e.Property(t => t.Effort).HasMaxLength(TelemetryEvent.NameMaxLength);
+            e.Property(t => t.ToolName).HasMaxLength(TelemetryEvent.IdMaxLength);
+            e.Property(t => t.Error).HasMaxLength(TelemetryEvent.ErrorMaxLength);
+            e.Property(t => t.ReportedCostUsd).HasPrecision(18, 9);
+            e.HasIndex(t => t.DedupKey).IsUnique();
+            e.HasIndex(t => new { t.SessionId, t.Turn });
+            e.HasIndex(t => t.At);
+        });
+
+        // No foreign keys: a turn stays when its session is deleted, as its telemetry does.
+        b.Entity<SessionTurn>(e =>
+        {
+            e.HasIndex(t => new { t.SessionId, t.Turn });
+            e.HasIndex(t => t.EndedAt);
         });
 
         b.Entity<WorkerPairing>(e =>

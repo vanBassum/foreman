@@ -4,6 +4,7 @@ using Foreman.Api.Auth;
 using Foreman.Api.Data;
 using Foreman.Api.Mcp;
 using Foreman.Api.Storage;
+using Foreman.Api.Telemetry;
 using Foreman.Api.Workspace;
 
 namespace Foreman.Api.Workers;
@@ -45,7 +46,8 @@ public sealed record JobMessageDto(
 /// messages to pass on to the agent. <see cref="Model"/> and
 /// <see cref="ContextLimit"/>: what the agent runs on, and how far its
 /// conversation may grow before it is compacted; <see cref="Effort"/>: how
-/// thoroughly it works (Claude Code's --effort).
+/// thoroughly it works (Claude Code's --effort). <see cref="Telemetry"/>: where
+/// Claude Code sends its OpenTelemetry events for this turn; null for none.
 /// </summary>
 public sealed record WorkerJobDto(
     Guid SessionId,
@@ -58,7 +60,8 @@ public sealed record WorkerJobDto(
     Guid ProjectId = default,
     string? Model = null,
     int? ContextLimit = null,
-    string? Effort = null);
+    string? Effort = null,
+    WorkerTelemetryDto? Telemetry = null);
 
 /// <summary>
 /// An integration for the worker to carry out (Workspace/Integrations.cs): merge <see cref="Branch"/> into
@@ -94,7 +97,7 @@ public sealed record PollResultDto(
 /// queued sessions up, writing the agent's messages, and finishing a turn.
 /// </summary>
 public sealed partial class WorkerService(ForemanDbContext db, TimeProvider clock, AuditLog audit, EnvironmentStore environments, WorkerSlots slots,
-    IObjectStore? objects = null)
+    IObjectStore? objects = null, TelemetryTokens? telemetry = null)
 {
     public static readonly TimeSpan PairingLifetime = TimeSpan.FromMinutes(10);
     public const int PairingPollSeconds = 3;
@@ -361,7 +364,8 @@ public sealed partial class WorkerService(ForemanDbContext db, TimeProvider cloc
             project.Id,
             AgentModels.ModelOf(session.Model),
             AgentModels.ContextLimitOf(session.ContextLimit),
-            AgentModels.EffortOf(session.Effort));
+            AgentModels.EffortOf(session.Effort),
+            messages.Count > 0 ? telemetry?.ForTurn(new TelemetryGrant(session.Id, workerId, messages[^1].Id)) : null);
     }
 
     /// <summary>
@@ -438,10 +442,29 @@ public sealed partial class WorkerService(ForemanDbContext db, TimeProvider cloc
     /// Someone stopped the turn: the session goes idle, and what was asked of it
     /// until now, also since the turn began, will not run.
     /// </param>
+    /// <param name="usage">What the turn used, by Claude Code's output; kept with the turn (<see cref="SessionTurn"/>).</param>
+    /// <param name="agentMs">How long Claude Code ran for the turn; null from an older daemon.</param>
     public async Task Finish(Guid workerId, Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct,
-        bool stopped = false)
+        bool stopped = false, TurnUsageInput? usage = null, long? agentMs = null)
     {
         var session = await RunningHere(workerId, sessionId, ct);
+        // Saved with the session's new status, so a finish sent again finds it no longer running and adds no second turn.
+        db.SessionTurns.Add(new SessionTurn
+        {
+            SessionId = session.Id,
+            ProjectId = session.ProjectId,
+            WorkerId = workerId,
+            Turn = handledThrough,
+            EndedAt = Now,
+            AgentMs = agentMs is >= 0 ? agentMs : null,
+            Failed = failed && !stopped,
+            Stopped = stopped,
+            Calls = usage?.Calls,
+            InputTokens = usage?.InputTokens,
+            OutputTokens = usage?.OutputTokens,
+            CacheReadTokens = usage?.CacheReadTokens,
+            CacheWriteTokens = usage?.CacheWriteTokens,
+        });
         var now = Now;
         session.HandledThroughMessageId = Math.Max(session.HandledThroughMessageId, handledThrough);
         if (stopped)

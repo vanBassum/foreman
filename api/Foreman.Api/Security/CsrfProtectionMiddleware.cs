@@ -2,6 +2,7 @@ using Microsoft.Extensions.Options;
 using Foreman.Api.Auth;
 using Foreman.Api.Endpoints;
 using Foreman.Api.Mcp;
+using Foreman.Api.Telemetry;
 using Foreman.Api.Workers;
 
 namespace Foreman.Api.Security;
@@ -21,7 +22,8 @@ namespace Foreman.Api.Security;
 /// <para>
 /// Exempt: the MCP endpoint and the OAuth register and token endpoints, and the
 /// daemon's API (/api/worker/…, not the UI's /api/workers), and an AI's upload
-/// links (/api/attachments/upload/…). AI clients and daemons call them
+/// links (/api/attachments/upload/…), and Claude Code's telemetry (/api/telemetry/…,
+/// each record signed per turn). AI clients and daemons call them
 /// directly, not from a page; they never read the session cookie (they take
 /// only a bearer token, the signed link, or none), so a cross-site request has
 /// nothing to ride on.
@@ -68,7 +70,8 @@ public sealed class CsrfProtectionMiddleware(RequestDelegate next, IOptions<Auth
         || path.Equals(McpOAuthEndpoints.RegisterPath, StringComparison.OrdinalIgnoreCase)
         || path.Equals(McpOAuthEndpoints.TokenPath, StringComparison.OrdinalIgnoreCase)
         || path.StartsWithSegments(WorkerEndpoints.DaemonPath)
-        || path.StartsWithSegments(UploadLinks.Path);
+        || path.StartsWithSegments(UploadLinks.Path)
+        || path.StartsWithSegments(TelemetryEndpoints.Path);
 
     private static bool IsSafeMethod(string method) =>
         HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method) || HttpMethods.IsTrace(method);

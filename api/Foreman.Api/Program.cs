@@ -9,6 +9,7 @@ using Foreman.Api.Forwarding;
 using Foreman.Api.Mcp;
 using Foreman.Api.Security;
 using Foreman.Api.Storage;
+using Foreman.Api.Telemetry;
 using Foreman.Api.Workers;
 using Foreman.Api.Workspace;
 
@@ -34,6 +35,7 @@ builder.Services.AddScoped<EnvironmentStore>();
 builder.Services.AddForemanObjectStore(config);
 builder.Services.AddForemanWorkers();
 builder.Services.AddForemanForwarding(config);
+builder.Services.AddForemanTelemetry(config);
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)));
 builder.Services.AddProblemDetails();
@@ -78,6 +80,7 @@ app.MapAttachmentEndpoints();
 app.MapTranscriptEndpoints();
 app.MapWorkerEndpoints();
 app.MapForwardingEndpoints();
+app.MapTelemetryEndpoints();
 app.MapForemanMcp();
 
 app.Run();

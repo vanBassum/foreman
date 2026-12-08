@@ -56,7 +56,8 @@ public sealed record FinishInput(
     int? ContextTokens = null,
     int? ContextWindow = null,
     TurnUsageInput? Usage = null,
-    bool Stopped = false);
+    bool Stopped = false,
+    long? AgentMs = null);
 
 /// <summary>What the agent used in one turn, its subagents included.</summary>
 /// <param name="PeakContextTokens">The most its context held at one call of the turn.</param>
@@ -251,7 +252,8 @@ public static class WorkerEndpoints
 
         daemon.MapPost("/sessions/{id:guid}/finish", async (Guid id, FinishInput input, HttpContext http, WorkerService workers, SessionStops stops, CancellationToken ct) =>
             {
-                await workers.Finish(WorkerTokenHandler.GetWorkerId(http.User), id, input.HandledThrough, input.AgentSessionId, input.Failed, input.Error, ct, input.Stopped);
+                await workers.Finish(WorkerTokenHandler.GetWorkerId(http.User), id, input.HandledThrough, input.AgentSessionId, input.Failed, input.Error, ct,
+                    input.Stopped, input.Usage, input.AgentMs);
                 stops.Done(id);
                 await workers.ReportContext(WorkerTokenHandler.GetWorkerId(http.User), id, input.ContextTokens, input.ContextWindow, ct, input.Usage);
                 return Results.NoContent();

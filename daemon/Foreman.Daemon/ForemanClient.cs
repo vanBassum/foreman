@@ -44,7 +44,8 @@ public sealed record Job(
     Guid ProjectId = default,
     string? Model = null,
     int? ContextLimit = null,
-    string? Effort = null)
+    string? Effort = null,
+    WorkerTelemetry? Telemetry = null)
 {
     /// <summary>The project's id; a Foreman from before it was sent gives the session's, so each session is a project of its own.</summary>
     public Guid Project => ProjectId == Guid.Empty ? SessionId : ProjectId;
@@ -270,9 +271,9 @@ public sealed class ForemanClient(HttpClient http)
         Send<JsonElement>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/messages", new { text, steps, contextTokens }, ct);
 
     public Task Finish(Guid sessionId, long handledThrough, string? agentSessionId, bool failed, string? error, CancellationToken ct,
-        int? contextTokens = null, int? contextWindow = null, TurnUsage? usage = null, bool stopped = false) =>
+        int? contextTokens = null, int? contextWindow = null, TurnUsage? usage = null, bool stopped = false, long? agentMs = null) =>
         Send<JsonElement?>(HttpMethod.Post, $"/api/worker/sessions/{sessionId}/finish",
-            new { handledThrough, agentSessionId, failed, error, contextTokens, contextWindow, usage, stopped }, ct);
+            new { handledThrough, agentSessionId, failed, error, contextTokens, contextWindow, usage, stopped, agentMs }, ct);
 
     /// <summary>The agent names its session anew.</summary>
     public Task SetTitle(Guid sessionId, string title, CancellationToken ct) =>
