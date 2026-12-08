@@ -21,12 +21,7 @@ const ProjectPeople = lazy(() => import("./pages/projects/ProjectPeople"))
 const ProjectRunners = lazy(() => import("./pages/projects/ProjectRunners"))
 const ProjectSessions = lazy(() => import("./pages/projects/ProjectSessions"))
 const ProjectGoals = lazy(() => import("./pages/projects/ProjectGoals"))
-const ProjectSettings = lazy(() => import("./pages/projects/ProjectSettings"))
-const ProjectGeneral = lazy(() =>
-  import("./pages/projects/ProjectSettings").then((m) => ({
-    default: m.ProjectGeneral,
-  }))
-)
+const ProjectGeneral = lazy(() => import("./pages/projects/ProjectGeneral"))
 const EnvironmentPage = lazy(() => import("./pages/workspace/EnvironmentPage"))
 const SettingsLayout = lazy(() => import("./pages/settings/SettingsLayout"))
 const SettingsIndex = lazy(() => import("./pages/settings/SettingsIndex"))
@@ -38,6 +33,12 @@ const WorkersPage = lazy(() => import("./pages/settings/WorkersPage"))
 function ProjectIndexRedirect() {
   const { projectId = "" } = useParams()
   return <Navigate to={`/projects/${projectId}`} replace />
+}
+
+/** A part's old address under Settings: its own tab now. */
+function ProjectSettingsRedirect() {
+  const { projectId = "", part = "" } = useParams()
+  return <Navigate to={`/projects/${projectId}/${part}`} replace />
 }
 
 export default function App() {
@@ -91,20 +92,18 @@ export default function App() {
               <Route path="sessions" element={<ProjectSessions />} />
               <Route path="goals" element={<ProjectGoals />} />
               <Route path="environment" element={<EnvironmentPage />} />
-              <Route path="settings" element={<ProjectSettings />}>
-                <Route index element={<ProjectGeneral />} />
-                <Route path="repositories" element={<ProjectRepositories />} />
-                <Route path="people" element={<ProjectPeople />} />
-                <Route path="runners" element={<ProjectRunners />} />
-              </Route>
-              {/* Where these were before they moved under Settings. */}
+              <Route path="general" element={<ProjectGeneral />} />
+              <Route path="repositories" element={<ProjectRepositories />} />
+              <Route path="people" element={<ProjectPeople />} />
+              <Route path="runners" element={<ProjectRunners />} />
+              {/* Where these were when they were grouped under Settings. */}
               <Route
-                path="repositories"
-                element={<Navigate to="../settings/repositories" replace />}
+                path="settings"
+                element={<Navigate to="../general" replace />}
               />
               <Route
-                path="people"
-                element={<Navigate to="../settings/people" replace />}
+                path="settings/:part"
+                element={<ProjectSettingsRedirect />}
               />
               <Route path="*" element={<ProjectIndexRedirect />} />
             </Route>

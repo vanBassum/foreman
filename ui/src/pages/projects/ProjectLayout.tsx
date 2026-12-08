@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState, type ReactNode } from "react"
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import {
   FolderGit2,
@@ -33,8 +33,8 @@ import { ProjectContext } from "./ProjectContext"
 /* -------------------------------------------------------------------------- */
 /*  One project, everything about it in one place: a header with what it is, */
 /*  its parts as tabs below (sessions first), and beside them, optionally, a */
-/*  quiet column with its environment and workers. Repositories and people   */
-/*  are under Settings: set up once, rarely changed.                         */
+/*  quiet column with its environment and workers. What is set up once and   */
+/*  rarely changed (general, repositories, people, runners) comes last.      */
 /* -------------------------------------------------------------------------- */
 
 /** The project the tabs below the header show. */
@@ -42,7 +42,15 @@ export function useProject(): Project {
   return useOutletContext<Project>()
 }
 
-type Tab = "overview" | "sessions" | "goals" | "environment" | "settings"
+type Tab =
+  | "overview"
+  | "sessions"
+  | "goals"
+  | "environment"
+  | "general"
+  | "repositories"
+  | "people"
+  | "runners"
 
 const TABS: { tab: Tab; to: string; labelKey: TranslationKey }[] = [
   { tab: "overview", to: "", labelKey: "project.tabs.overview" },
@@ -53,10 +61,17 @@ const TABS: { tab: Tab; to: string; labelKey: TranslationKey }[] = [
     to: "environment",
     labelKey: "project.tabs.environment",
   },
-  { tab: "settings", to: "settings", labelKey: "project.tabs.settings" },
+  { tab: "general", to: "general", labelKey: "project.tabs.general" },
+  {
+    tab: "repositories",
+    to: "repositories",
+    labelKey: "project.tabs.repositories",
+  },
+  { tab: "people", to: "people", labelKey: "project.tabs.people" },
+  { tab: "runners", to: "runners", labelKey: "project.tabs.runners" },
 ]
 
-/** Where the context column adds something; the environment and settings say it all themselves. */
+/** Where the context column adds something; the other tabs say it all themselves. */
 const WITH_CONTEXT: Tab[] = ["overview", "sessions", "goals"]
 
 const CONTEXT_STORAGE = "foreman.project.context"
@@ -94,6 +109,14 @@ export default function ProjectLayout() {
     startNewSession,
   } = useWorkspace()
   const [contextOpen, setContextOpen] = useContextOpen()
+  const tabsRef = useRef<HTMLElement>(null)
+
+  // On a phone not every tab fits: keep the open one in sight.
+  useEffect(() => {
+    tabsRef.current
+      ?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }, [tabMatch?.params.tab, loaded])
 
   const project = projects.find((p) => p.id === projectId)
   if (!project) return loaded ? <Navigate to="/projects" replace /> : null
@@ -165,6 +188,7 @@ export default function ProjectLayout() {
 
         {/* The project's parts; on a phone the row scrolls sideways if it must. */}
         <nav
+          ref={tabsRef}
           aria-label={t("project.sections")}
           className="-mx-2 flex gap-1 overflow-x-auto"
         >

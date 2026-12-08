@@ -57,12 +57,12 @@ function SetupBlock({ project }: { project: Project }) {
   return (
     <Block
       title={t("project.context.setup")}
-      action={<SmallLink to="settings">{t("project.tabs.settings")}</SmallLink>}
+      action={<SmallLink to="general">{t("project.tabs.general")}</SmallLink>}
     >
       <ul className="flex flex-col gap-1.5 text-sm">
         <li className="flex items-center gap-2">
           <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
-          <Link to="settings/repositories" className="hover:underline">
+          <Link to="repositories" className="hover:underline">
             {t("projects.repositoryCount", {
               count: project.repositories.length,
             })}
@@ -70,7 +70,7 @@ function SetupBlock({ project }: { project: Project }) {
         </li>
         <li className="flex items-center gap-2">
           <Users className="size-4 shrink-0 text-muted-foreground" />
-          <Link to="settings/people" className="hover:underline">
+          <Link to="people" className="hover:underline">
             {t("project.peopleCount", { count: people })}
           </Link>
         </li>
