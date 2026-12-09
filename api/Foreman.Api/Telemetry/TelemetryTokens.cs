@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Options;
@@ -52,6 +53,35 @@ public sealed class TelemetryTokens(IDataProtectionProvider protection, TimeProv
         grant.WorkerId.TryWriteBytes(bytes.AsSpan(16, 16));
         BinaryPrimitives.WriteInt64BigEndian(bytes.AsSpan(32), grant.Turn);
         return WebEncoders.Base64UrlEncode(_protector.Protect(bytes, clock.GetUtcNow() + Lifetime));
+    }
+
+    /// <summary>
+    /// The resource attribute the collector sets to the Authorization header a resource came in with ("Bearer &lt;token&gt;"):
+    /// the collector's own token from a worker, a standalone client's token from someone's own machine.
+    /// </summary>
+    public const string CollectorAuthorizationAttribute = "foreman.collector_authorization";
+
+    /// <summary>
+    /// The name of the standalone client whose token <paramref name="authorization"/> carries
+    /// (<see cref="TelemetrySettings.StandaloneClients"/>), or null. Such a token says only which machine sent something:
+    /// never a session, turn or project.
+    /// </summary>
+    public string? Standalone(string authorization)
+    {
+        const string scheme = "Bearer ";
+        if (!authorization.StartsWith(scheme, StringComparison.OrdinalIgnoreCase)) return null;
+        var token = authorization[scheme.Length..].Trim();
+        if (token.Length is 0 or > 1024) return null;
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(token));
+        foreach (var (name, expected) in settings.Value.StandaloneClients)
+        {
+            if (string.IsNullOrWhiteSpace(name) || expected is not { Length: 64 }) continue;
+            byte[] bytes;
+            try { bytes = Convert.FromHexString(expected); }
+            catch (FormatException) { continue; }
+            if (CryptographicOperations.FixedTimeEquals(hash, bytes)) return name;
+        }
+        return null;
     }
 
     public TelemetryGrant? Read(string token)

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -20,6 +21,7 @@ public sealed class TelemetryForwardTests : IDisposable
 {
     private const string LogsEndpoint = "https://foreman.test/api/telemetry/v1/logs";
     private const string Collector = "http://otel-collector:4319";
+    private const string StandaloneToken = "desk-secret";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -38,6 +40,7 @@ public sealed class TelemetryForwardTests : IDisposable
             ["Telemetry:CollectorToken"] = "collector-secret",
             ["Telemetry:ForwardEndpoint"] = Collector,
             ["Telemetry:ForwardToken"] = "forward-secret",
+            ["Telemetry:StandaloneClients:DESKTOP-TEST"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(StandaloneToken))),
         }, services => services.AddHttpClient(TelemetryForwarder.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => _collected));
         _client = _factory.CreateClient();
     }
@@ -127,11 +130,14 @@ public sealed class TelemetryForwardTests : IDisposable
         }).ToArray()),
     };
 
-    private static JsonObject Logs(string token) => new()
+    /// <summary>What the collector makes of a resource that came in with <paramref name="bearer"/>.</summary>
+    private static JsonObject Gate(string bearer) => Attribute(TelemetryTokens.CollectorAuthorizationAttribute, $"Bearer {bearer}");
+
+    private static JsonObject Logs(string? token, params JsonObject[] more) => new()
     {
         ["resourceLogs"] = new JsonArray(new JsonObject
         {
-            ["resource"] = Resource(token),
+            ["resource"] = Resource(token, more),
             ["scopeLogs"] = new JsonArray(new JsonObject
             {
                 ["logRecords"] = new JsonArray(new JsonObject
@@ -180,6 +186,7 @@ public sealed class TelemetryForwardTests : IDisposable
         Assert.Equal("Bearer forward-secret", authorization);
         var attributes = ResourceAttributes(body, "resourceMetrics");
         Assert.False(attributes.ContainsKey(TelemetryIngest.TokenAttribute));
+        Assert.Equal("foreman", attributes["foreman.source"]);
         Assert.Equal(job.SessionId.ToString(), attributes["foreman.session_id"]);
         Assert.Equal("1", attributes["foreman.turn"]);
         Assert.Equal(workerId.ToString(), attributes["foreman.worker_id"]);
@@ -208,6 +215,54 @@ public sealed class TelemetryForwardTests : IDisposable
             ["resourceSpans"] = new JsonArray(new JsonObject { ["resource"] = Resource("forged"), ["scopeSpans"] = new JsonArray() }),
         })).StatusCode);
         Assert.Empty(_collected.Requests);
+    }
+
+    [Fact]
+    public async Task Claude_Code_outside_Foreman_goes_on_as_its_machine_and_nothing_more()
+    {
+        var response = await Post(TelemetryEndpoints.MetricsPath,
+            Metrics(Resource(null, Gate(StandaloneToken), Attribute("foreman.project", "made up"), Attribute("foreman.session_id", "made up"))));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var (path, _, body) = Assert.Single(_collected.Requests);
+        Assert.Equal($"{Collector}/v1/metrics", path);
+        var attributes = ResourceAttributes(body, "resourceMetrics");
+        Assert.Equal("standalone", attributes["foreman.source"]);
+        Assert.Equal("DESKTOP-TEST", attributes["foreman.worker"]);
+        Assert.Equal("claude-code", attributes["service.name"]);
+        Assert.False(attributes.ContainsKey(TelemetryTokens.CollectorAuthorizationAttribute));
+        Assert.DoesNotContain(attributes.Keys, k => k is "foreman.project" or "foreman.session_id" or "foreman.turn" or "foreman.worker_id");
+    }
+
+    [Fact]
+    public async Task Standalone_logs_go_on_but_are_not_kept_as_a_sessions()
+    {
+        var response = await Post(TelemetryEndpoints.LogsPath, Logs(null, Gate(StandaloneToken)));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.DoesNotContain("partialSuccess", await response.Content.ReadAsStringAsync());
+        Assert.Equal("standalone", ResourceAttributes(Assert.Single(_collected.Requests).Body, "resourceLogs")["foreman.source"]);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        Assert.Empty(await scope.ServiceProvider.GetRequiredService<ForemanDbContext>().TelemetryEvents.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Only_a_standalone_clients_token_makes_telemetry_standalone()
+    {
+        var (job, _, _, _) = await FirstTurn();
+
+        // The workers' collector token, a wrong token, none, and a forged turn's token with a standalone client's: all dropped.
+        var response = await Post(TelemetryEndpoints.MetricsPath, Metrics(
+            Resource(null, Gate("collector-secret")), Resource(null, Gate("desk-secret-not")), Resource(null),
+            Resource("forged", Gate(StandaloneToken))));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(_collected.Requests);
+
+        // A turn on that same machine stays the turn's, whatever token it came through the collector with.
+        Assert.Equal(HttpStatusCode.OK, (await Post(TelemetryEndpoints.MetricsPath, Metrics(Resource(job.Telemetry!.Token, Gate(StandaloneToken))))).StatusCode);
+        var attributes = ResourceAttributes(Assert.Single(_collected.Requests).Body, "resourceMetrics");
+        Assert.Equal("foreman", attributes["foreman.source"]);
+        Assert.Equal(job.SessionId.ToString(), attributes["foreman.session_id"]);
     }
 
     [Fact]

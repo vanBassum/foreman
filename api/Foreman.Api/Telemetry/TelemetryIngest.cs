@@ -34,7 +34,14 @@ public sealed class TelemetryIngest(ForemanDbContext db, TelemetryTokens tokens,
             if (name is null || !KeptEvents.Contains(name)) { ignored++; continue; }
 
             var token = record.Resource.GetValueOrDefault(TokenAttribute);
-            if (token is null) { rejected++; continue; }
+            if (token is null)
+            {
+                // Claude Code outside Foreman: of no session here, only passed on (TelemetryForwarder).
+                if (record.Resource.GetValueOrDefault(TelemetryTokens.CollectorAuthorizationAttribute) is { } authorization
+                    && tokens.Standalone(authorization) is not null) ignored++;
+                else rejected++;
+                continue;
+            }
             if (!grants.TryGetValue(token, out var grant)) grants[token] = grant = tokens.Read(token);
             if (grant is null) { rejected++; continue; }
 

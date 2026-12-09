@@ -27,6 +27,11 @@ public sealed class TelemetrySettings
 
     /// <summary>The shared collector's bearer token for Foreman.</summary>
     public string? ForwardToken { get; set; }
+
+    /// <summary>Claude Code outside Foreman, on someone's own machine: per client its name (the machine) and the SHA-256
+    /// of the token it sends the collector, as hex. What comes in with such a token and without a turn's token is passed
+    /// on as that client's (<see cref="TelemetryTokens.Standalone"/>). Empty: no standalone telemetry is passed on.</summary>
+    public Dictionary<string, string> StandaloneClients { get; set; } = [];
 }
 
 /// <summary>What the daemon gives Claude Code for a turn, so that its telemetry reaches Foreman.</summary>

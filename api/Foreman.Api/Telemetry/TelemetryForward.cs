@@ -8,7 +8,7 @@ using Foreman.Api.Data;
 namespace Foreman.Api.Telemetry;
 
 /// <param name="Forwarded">Resources passed on, each with what Foreman checked about it.</param>
-/// <param name="Rejected">Resources without a valid token of Foreman, or of a session that is gone: dropped.</param>
+/// <param name="Rejected">Resources without a valid token of Foreman or of a standalone client, or of a session that is gone: dropped.</param>
 public sealed record ForwardResult(int Forwarded, int Rejected);
 
 /// <summary>The shared collector did not take an export; the collector in front of Foreman should send it again.</summary>
@@ -17,7 +17,10 @@ public sealed class TelemetryForwardException(string message, Exception? inner =
 /// <summary>
 /// Passes Claude Code's logs, metrics and traces on to the shared collector (<see cref="TelemetrySettings.ForwardEndpoint"/>),
 /// as they came, with one change per resource: the turn's token goes, and what Foreman read from it, and only from it,
-/// comes instead (<see cref="Stamp"/>). A resource without a valid token is dropped. Nothing is added up or priced here.
+/// comes instead (<see cref="Stamp"/>). Claude Code outside Foreman comes without a turn's token, through the collector
+/// with a standalone client's token, and goes on as <see cref="Stamp.Standalone"/> with only that client's name as
+/// worker: no session, turn or project. A turn's token always wins; one that is not valid is never made standalone.
+/// A resource without a valid token is dropped. Nothing is added up or priced here.
 /// </summary>
 public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettings> settings, TelemetryTokens tokens, ForemanDbContext db)
 {
@@ -35,6 +38,11 @@ public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettin
         public const string Worker = "foreman.worker";
         public const string ProjectId = "foreman.project_id";
         public const string Project = "foreman.project";
+
+        /// <summary>Who ran Claude Code: <see cref="Foreman"/> (a turn) or <see cref="Standalone"/> (someone's own machine).</summary>
+        public const string Source = "foreman.source";
+        public const string Foreman = "foreman";
+        public const string Standalone = "standalone";
     }
 
     public bool Enabled => !string.IsNullOrWhiteSpace(settings.Value.ForwardEndpoint);
@@ -62,10 +70,24 @@ public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettin
         var rejected = 0;
         foreach (var resource in resources.OfType<JsonObject>().ToList())
         {
-            if (!grants.TryGetValue(resource, out var grant) || !sessions.TryGetValue(grant.SessionId, out var session)) { rejected++; continue; }
+            if (!grants.TryGetValue(resource, out var grant))
+            {
+                // Only without a turn's token: a resource is of a turn or of a standalone client, never both.
+                if (Token(resource) is null && Attribute(resource, TelemetryTokens.CollectorAuthorizationAttribute) is { } authorization
+                    && tokens.Standalone(authorization) is { } client)
+                {
+                    resources.Remove(resource);
+                    SetAttributes(resource, new Dictionary<string, string> { [Stamp.Source] = Stamp.Standalone, [Stamp.Worker] = client });
+                    kept.Add(resource);
+                }
+                else rejected++;
+                continue;
+            }
+            if (!sessions.TryGetValue(grant.SessionId, out var session)) { rejected++; continue; }
             resources.Remove(resource);
             SetAttributes(resource, new Dictionary<string, string>
             {
+                [Stamp.Source] = Stamp.Foreman,
                 [Stamp.SessionId] = grant.SessionId.ToString(),
                 [Stamp.Session] = session.Title,
                 [Stamp.Turn] = grant.Turn.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -113,9 +135,11 @@ public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettin
         _ => throw new ArgumentOutOfRangeException(nameof(signal), signal, null),
     };
 
-    private static string? Token(JsonObject resource) =>
+    private static string? Token(JsonObject resource) => Attribute(resource, TelemetryIngest.TokenAttribute);
+
+    private static string? Attribute(JsonObject resource, string key) =>
         Attributes(resource)?.OfType<JsonObject>()
-            .FirstOrDefault(a => a["key"]?.GetValue<string>() == TelemetryIngest.TokenAttribute)?["value"]?["stringValue"]?.GetValue<string>();
+            .FirstOrDefault(a => a["key"]?.GetValue<string>() == key)?["value"]?["stringValue"]?.GetValue<string>();
 
     private static JsonArray? Attributes(JsonObject resource) => resource["resource"]?["attributes"] as JsonArray;
 
