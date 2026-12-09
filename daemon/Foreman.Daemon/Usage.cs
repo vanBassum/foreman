@@ -8,6 +8,9 @@ namespace Foreman.Daemon;
 /// "session" (the five hours), "weekly_all", "weekly_scoped" (one model's own
 /// week, <see cref="Model"/>). <see cref="Percent"/>: used, 0 to 100.
 /// <see cref="Severity"/>: "normal", "warning" or "critical", when known.
+/// <see cref="Account"/> and <see cref="Organization"/>: the ids of the account
+/// Claude Code was signed in with when it said so (<see cref="ClaudeAccount"/>),
+/// null when that is not certain. Foreman pseudonymizes them on arrival.
 /// </summary>
 public sealed record UsageWindow(
     string Kind,
@@ -15,7 +18,43 @@ public sealed record UsageWindow(
     double Percent,
     DateTimeOffset? ResetsAt,
     string? Severity,
-    DateTimeOffset ObservedAt);
+    DateTimeOffset ObservedAt,
+    string? Account = null,
+    string? Organization = null);
+
+/// <summary>
+/// The Claude account Claude Code is signed in with, as its .claude.json says
+/// (oauthAccount): the account's and its organization's ids, nothing else. No
+/// e-mail address, no credentials. Null when it is not signed in with an account
+/// (an API key, say) or the file cannot be read.
+/// </summary>
+public sealed record ClaudeAccount(string Account, string? Organization)
+{
+    /// <summary>Where Claude Code keeps it: in its own folder when it has one (CLAUDE_CONFIG_DIR), otherwise in the home folder.</summary>
+    public static string FilePath(ClaudeOptions claude) => claude.ConfigDirectory is { } folder
+        ? Path.Combine(folder, ".claude.json")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude.json");
+
+    public static ClaudeAccount? Read(string path)
+    {
+        try
+        {
+            // Claude Code may be writing it.
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var document = JsonDocument.Parse(file);
+            if (!document.RootElement.TryGetProperty("oauthAccount", out var account) || account.ValueKind != JsonValueKind.Object) return null;
+            return Id(account, "accountUuid") is { } id ? new ClaudeAccount(id, Id(account, "organizationUuid")) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? Id(JsonElement account, string property) =>
+        account.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
+        && Guid.TryParse(value.GetString(), out var id) && id != Guid.Empty ? id.ToString("D") : null;
+}
 
 /// <summary>
 /// What the daemon knows of the subscription's limits. <see cref="CheckedAt"/>:
@@ -194,10 +233,17 @@ public sealed class UsageMonitor(DaemonOptions options, ILogger<UsageMonitor> lo
         }
     }
 
-    /// <summary>A turn of a session reported windows: newer ones replace what was known of them.</summary>
-    public void Observe(IReadOnlyList<UsageWindow> windows)
+    /// <summary>The account Claude Code is signed in with now.</summary>
+    public ClaudeAccount? Account() => ClaudeAccount.Read(ClaudeAccount.FilePath(options.Claude));
+
+    /// <summary>
+    /// A turn of a session reported windows: newer ones replace what was known of them. <paramref name="signedIn"/>: the
+    /// account as the turn started; the windows are its only when it still is (no sign-in in between).
+    /// </summary>
+    public void Observe(IReadOnlyList<UsageWindow> windows, ClaudeAccount? signedIn = null)
     {
         if (windows.Count == 0) return;
+        windows = Of(windows, signedIn is not null && signedIn == Account() ? signedIn : null);
         lock (_lock)
         {
             Load();
@@ -215,6 +261,9 @@ public sealed class UsageMonitor(DaemonOptions options, ILogger<UsageMonitor> lo
             Save((_latest ?? new UsageReport([])) with { Windows = merged });
         }
     }
+
+    private static IReadOnlyList<UsageWindow> Of(IReadOnlyList<UsageWindow> windows, ClaudeAccount? account) =>
+        windows.Select(w => w with { Account = account?.Account, Organization = account?.Organization }).ToList();
 
     private static bool SameReset(DateTimeOffset? a, DateTimeOffset? b) =>
         a is { } x && b is { } y && (x - y).Duration() < TimeSpan.FromMinutes(1);
@@ -261,6 +310,7 @@ public sealed class UsageMonitor(DaemonOptions options, ILogger<UsageMonitor> lo
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(CheckTimeout);
             Directory.CreateDirectory(options.StateDirectory);
+            var before = Account();
             using var process = System.Diagnostics.Process.Start(Processes.ClaudeStartInfo(options.Claude,
                 [
                     "-p", "--output-format", "stream-json", "--verbose",
@@ -280,6 +330,9 @@ public sealed class UsageMonitor(DaemonOptions options, ILogger<UsageMonitor> lo
             await errors;
             ct.ThrowIfCancellationRequested();
             var check = UsageParser.FromUsageCommand(output.Split('\n'), _now());
+            // The limits are the account's that was signed in all along; after a sign-in in between, nobody's for sure.
+            var account = before is not null && before == Account() ? before : null;
+            if (check.Windows is { } windows) check = check with { Windows = Of(windows, account) };
             if (check.Problem is { } problem) logger.LogInformation("Claude Code's /usage gave no limits ({Problem})", problem);
             Checked(check);
         }

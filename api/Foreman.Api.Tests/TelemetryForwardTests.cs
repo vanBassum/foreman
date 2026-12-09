@@ -22,6 +22,12 @@ public sealed class TelemetryForwardTests : IDisposable
     private const string LogsEndpoint = "https://foreman.test/api/telemetry/v1/logs";
     private const string Collector = "http://otel-collector:4319";
     private const string StandaloneToken = "desk-secret";
+    private const string PseudonymKey = "a-test-key-of-at-least-thirty-two-characters";
+
+    // Two Claude accounts in one organization (a team), as Claude Code reports them.
+    private const string AccountX = "6f1c2a8e-3b4d-4e5f-9a0b-1c2d3e4f5a6b";
+    private const string AccountY = "0d9e8f7a-6b5c-4d3e-8f1a-2b3c4d5e6f70";
+    private const string Team = "c0ffee00-1234-4abc-8def-0123456789ab";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -41,6 +47,7 @@ public sealed class TelemetryForwardTests : IDisposable
             ["Telemetry:ForwardEndpoint"] = Collector,
             ["Telemetry:ForwardToken"] = "forward-secret",
             ["Telemetry:StandaloneClients:DESKTOP-TEST"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(StandaloneToken))),
+            ["Telemetry:PseudonymKey"] = PseudonymKey,
         }, services => services.AddHttpClient(TelemetryForwarder.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => _collected));
         _client = _factory.CreateClient();
     }
@@ -79,9 +86,9 @@ public sealed class TelemetryForwardTests : IDisposable
         return (await response.Content.ReadFromJsonAsync<T>(Json))!;
     }
 
-    private async Task<string> Pair(string cookie)
+    private async Task<string> Pair(string cookie, string name = "dev-01")
     {
-        var start = await Read<PairingStartDto>(await Daemon("/api/worker/pair", null, new { name = "dev-01" }));
+        var start = await Read<PairingStartDto>(await Daemon("/api/worker/pair", null, new { name }));
         await Daemon("/api/worker/pair/token", null, new { deviceCode = start.DeviceCode });
         Assert.Equal(HttpStatusCode.NoContent, (await Ui(HttpMethod.Post, $"/api/workers/pairing/{start.UserCode}/allow", cookie, new { })).StatusCode);
         return (await Read<PairingTokenDto>(await Daemon("/api/worker/pair/token", null, new { deviceCode = start.DeviceCode }))).Token;
@@ -340,11 +347,147 @@ public sealed class TelemetryForwardTests : IDisposable
         Assert.Equal([28.0, 18.0], utilization["gauge"]!["dataPoints"]!.AsArray().Select(p => p!["asDouble"]!.GetValue<double>()));
         var resets = gauges.Single(g => g!["name"]!.GetValue<string>() == "foreman.quota.resets_at")!;
         Assert.Equal(at.AddHours(4).ToUnixTimeSeconds(), resets["gauge"]!["dataPoints"]![0]!["asDouble"]!.GetValue<double>());
-        Assert.Equal(workerId.ToString(), ResourceAttributes(metrics[0].Body, "resourceMetrics")["foreman.worker_id"]);
+        Assert.Equal(workerId.ToString(), metrics[0].Body["resourceMetrics"]![0]!["resource"]!["attributes"]!.AsArray()
+            .Single(a => a!["key"]!.GetValue<string>() == "foreman.worker_id")!["value"]!["stringValue"]!.GetValue<string>());
 
         var (_, _, body) = Assert.Single(logs);
         var records = body["resourceLogs"]![0]!["scopeLogs"]![0]!["logRecords"]!.AsArray();
         Assert.Equal(2, records.Count);
         Assert.Contains(records[1]!["attributes"]!.AsArray(), a => a!["key"]!.GetValue<string>() == "quota.model" && a["value"]!["stringValue"]!.GetValue<string>() == "Fable");
+    }
+
+    /* ------------------------- accounts and quota pools ------------------------ */
+
+    /// <summary>What the collector lifts from Claude Code's records: the account's and organization's ids, raw.</summary>
+    private static JsonObject[] SignedIn(string account, string? organization = Team) => organization is null
+        ? [Attribute(ClaudeAccounts.RawAccountAttribute, account)]
+        : [Attribute(ClaudeAccounts.RawAccountAttribute, account), Attribute(ClaudeAccounts.RawOrganizationAttribute, organization)];
+
+    /// <summary>A turn on each of two workers of Ann's, dev-01 and dev-02, in sessions of one project.</summary>
+    private async Task<(WorkerJobDto First, WorkerJobDto Second)> TurnsOnTwoWorkers()
+    {
+        var cookie = await _factory.SignIn(await _factory.CreateUser("ann@example.com"));
+        var project = await Read<ProjectDto>(await Ui(HttpMethod.Post, "/api/projects", cookie, new { name = "Foreman" }));
+        await Read<RepositoryDto>(await Ui(HttpMethod.Post, $"/api/projects/{project.Id}/repositories", cookie, new { url = "https://example.com/me/api.git" }));
+        async Task<WorkerJobDto> Turn(string name, string message)
+        {
+            var worker = await Pair(cookie, name);
+            await Read<SessionDto>(await Ui(HttpMethod.Post, "/api/sessions", cookie, new { projectId = project.Id, message }));
+            return Assert.Single((await Read<PollResultDto>(await Daemon("/api/worker/poll", worker, new { capacity = 1 }))).Jobs);
+        }
+        return (await Turn("dev-01", "Add a health check."), await Turn("dev-02", "Add a readiness check."));
+    }
+
+    [Fact]
+    public async Task One_account_is_one_pseudonym_from_every_worker_and_standalone_client_and_its_ids_never_go_on()
+    {
+        var (first, second) = await TurnsOnTwoWorkers();
+
+        var response = await Post(TelemetryEndpoints.MetricsPath, Metrics(
+            Resource(first.Telemetry!.Token, SignedIn(AccountX)),
+            // As Claude Code may write the same id: the same account.
+            Resource(second.Telemetry!.Token, SignedIn(AccountX.ToUpperInvariant(), Team.ToUpperInvariant())),
+            Resource(null, [Gate(StandaloneToken), .. SignedIn(AccountX)]),
+            Resource(second.Telemetry.Token, SignedIn(AccountY)),
+            Resource(first.Telemetry.Token, SignedIn(AccountX, organization: null)),
+            Resource(null, Gate(StandaloneToken), Attribute(ClaudeAccounts.RawAccountAttribute, "ann@example.com")),
+            Resource(second.Telemetry.Token)));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var (_, _, body) = Assert.Single(_collected.Requests);
+        var resources = body["resourceMetrics"]!.AsArray().Select(r => r!["resource"]!["attributes"]!.AsArray()
+            .ToDictionary(a => a!["key"]!.GetValue<string>(), a => a!["value"]!["stringValue"]?.GetValue<string>())).ToList();
+        Assert.Equal(7, resources.Count);
+        var (x1, x2, xStandalone, y, noTeam, email, nobody) = (resources[0], resources[1], resources[2], resources[3], resources[4], resources[5], resources[6]);
+
+        // Machine and runner apart; account, organization and pool the same.
+        Assert.Equal(["dev-01", "dev-02", "DESKTOP-TEST"], new[] { x1, x2, xStandalone }.Select(r => r["foreman.worker"]));
+        Assert.Equal(["foreman", "foreman", "standalone"], new[] { x1, x2, xStandalone }.Select(r => r["foreman.source"]));
+        foreach (var key in new[] { ClaudeAccounts.AccountAttribute, ClaudeAccounts.OrganizationAttribute, ClaudeAccounts.QuotaPoolAttribute })
+        {
+            Assert.NotNull(x1[key]);
+            Assert.Equal(x1[key], x2[key]);
+            Assert.Equal(x1[key], xStandalone[key]);
+        }
+        Assert.StartsWith("acct-", x1[ClaudeAccounts.AccountAttribute]);
+        Assert.StartsWith("pool-", x1[ClaudeAccounts.QuotaPoolAttribute]);
+
+        // Another account of the same team: its own account and pool, the same organization.
+        Assert.NotEqual(x1[ClaudeAccounts.AccountAttribute], y[ClaudeAccounts.AccountAttribute]);
+        Assert.NotEqual(x1[ClaudeAccounts.QuotaPoolAttribute], y[ClaudeAccounts.QuotaPoolAttribute]);
+        Assert.Equal(x1[ClaudeAccounts.OrganizationAttribute], y[ClaudeAccounts.OrganizationAttribute]);
+
+        // Without its organization the account is known, its pool is not; no id, no account; nothing guessed.
+        Assert.Equal(x1[ClaudeAccounts.AccountAttribute], noTeam[ClaudeAccounts.AccountAttribute]);
+        Assert.False(noTeam.ContainsKey(ClaudeAccounts.QuotaPoolAttribute));
+        foreach (var unknown in new[] { email, nobody })
+        {
+            Assert.False(unknown.ContainsKey(ClaudeAccounts.AccountAttribute));
+            Assert.False(unknown.ContainsKey(ClaudeAccounts.OrganizationAttribute));
+            Assert.False(unknown.ContainsKey(ClaudeAccounts.QuotaPoolAttribute));
+        }
+
+        var sent = body.ToJsonString();
+        Assert.DoesNotContain(ClaudeAccounts.RawAccountAttribute, sent);
+        Assert.DoesNotContain(ClaudeAccounts.RawOrganizationAttribute, sent);
+        foreach (var id in new[] { AccountX, AccountY, Team, "ann@example.com" })
+            Assert.DoesNotContain(id, sent, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Quota_goes_per_pool_as_its_latest_valid_observation_never_added_up_over_workers()
+    {
+        var cookie = await _factory.SignIn(await _factory.CreateUser("ann@example.com"));
+        var now = DateTimeOffset.UtcNow;
+        var resets = now.AddHours(2);
+        async Task Report(string name, string? account, params object[] windows) =>
+            await Read<PollResultDto>(await Daemon("/api/worker/poll", await Pair(cookie, name), new
+            {
+                capacity = 1,
+                usage = new { windows = windows.Select(w => (object)w).ToArray(), checkedAt = now },
+            }));
+        object Window(double percent, DateTimeOffset observedAt, string? account, DateTimeOffset? resetsAt = null, string kind = "session") =>
+            new { kind, percent, resetsAt = resetsAt ?? resets, observedAt, account, organization = account is null ? null : Team };
+
+        // Two workers on account X: dev-02 looked last, with less (a reset in between is a later window, not this one).
+        await Report("dev-01", AccountX, Window(40, now.AddMinutes(-30), AccountX), Window(90, now.AddMinutes(-40), AccountX, resetsAt: now.AddMinutes(-5), kind: "weekly_all"));
+        await Report("dev-02", AccountX, Window(35, now.AddMinutes(-10), AccountX, resetsAt: resets.AddMilliseconds(-400)));
+        // Account Y, and a worker that could not tell its account.
+        await Report("dev-03", AccountY, Window(70, now.AddMinutes(-20), AccountY));
+        await Report("dev-04", null, Window(12, now.AddMinutes(-15), null));
+
+        var quota = _factory.Services.GetServices<IHostedService>().OfType<QuotaTelemetry>().Single();
+        _collected.Requests.Clear();
+        await quota.ExportOnce(CancellationToken.None);
+
+        var metrics = _collected.Requests.Single(r => r.Path.EndsWith("/v1/metrics")).Body["resourceMetrics"]!.AsArray();
+        static IEnumerable<(Dictionary<string, string> Labels, double Value)> Points(JsonNode resource, string name) =>
+            resource["scopeMetrics"]![0]!["metrics"]!.AsArray().Where(m => m!["name"]!.GetValue<string>() == name)
+                .SelectMany(m => m!["gauge"]!["dataPoints"]!.AsArray())
+                .Select(p => (p!["attributes"]!.AsArray().ToDictionary(a => a!["key"]!.GetValue<string>(), a => a!["value"]!["stringValue"]!.GetValue<string>()),
+                    p["asDouble"]!.GetValue<double>()));
+
+        // Raw: every worker's own observations, the window that reset too, each with its account and pool when known.
+        static string Worker(JsonNode resource) => resource["resource"]!["attributes"]!.AsArray()
+            .Single(a => a!["key"]!.GetValue<string>() == "foreman.worker")!["value"]!["stringValue"]!.GetValue<string>();
+        var raw = metrics.Take(4).OrderBy(r => Worker(r!)).SelectMany(r => Points(r!, "foreman.quota.utilization")).ToList();
+        Assert.Equal([40.0, 90.0, 35.0, 70.0, 12.0], raw.Select(p => p.Value));
+        var poolX = raw[0].Labels[ClaudeAccounts.QuotaPoolAttribute];
+        Assert.Equal(poolX, raw[2].Labels[ClaudeAccounts.QuotaPoolAttribute]);
+        Assert.NotEqual(poolX, raw[3].Labels[ClaudeAccounts.QuotaPoolAttribute]);
+        Assert.False(raw[4].Labels.ContainsKey(ClaudeAccounts.QuotaPoolAttribute));
+
+        // Per pool: X's session is dev-02's 35 (not 75, not 40), seen by two workers; Y's and the unknown one's apart.
+        var pools = Points(metrics[^1]!, "foreman.quota.pool.utilization").ToList();
+        Assert.Equal(3, pools.Count);
+        var x = Assert.Single(pools, p => p.Labels.GetValueOrDefault(ClaudeAccounts.QuotaPoolAttribute) == poolX);
+        Assert.Equal(35.0, x.Value);
+        Assert.Equal("session", x.Labels["quota.window"]);
+        Assert.Equal(70.0, Assert.Single(pools, p => p.Labels.GetValueOrDefault(ClaudeAccounts.QuotaPoolAttribute) == raw[3].Labels[ClaudeAccounts.QuotaPoolAttribute]).Value);
+        var unknown = Assert.Single(pools, p => !p.Labels.ContainsKey(ClaudeAccounts.QuotaPoolAttribute));
+        Assert.Equal((12.0, "dev-04"), (unknown.Value, unknown.Labels["foreman.worker"]));
+        Assert.Equal([1.0, 1.0, 2.0], Points(metrics[^1]!, "foreman.quota.pool.workers").Select(p => p.Value).Order());
+
+        Assert.DoesNotContain(AccountX, _collected.Requests.Select(r => r.Body.ToJsonString()).Aggregate("", string.Concat));
     }
 }

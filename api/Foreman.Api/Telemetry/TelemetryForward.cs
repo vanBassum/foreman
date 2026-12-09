@@ -20,9 +20,12 @@ public sealed class TelemetryForwardException(string message, Exception? inner =
 /// comes instead (<see cref="Stamp"/>). Claude Code outside Foreman comes without a turn's token, through the collector
 /// with a standalone client's token, and goes on as <see cref="Stamp.Standalone"/> with only that client's name as
 /// worker: no session, turn or project. A turn's token always wins; one that is not valid is never made standalone.
-/// A resource without a valid token is dropped. Nothing is added up or priced here.
+/// Both get the Claude account, organization and quota pool Claude Code reported, as pseudonyms (<see cref="ClaudeAccounts"/>);
+/// the raw ids the collector lifted from its records never go on. A resource without a valid token is dropped.
+/// Nothing is added up or priced here.
 /// </summary>
-public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettings> settings, TelemetryTokens tokens, ForemanDbContext db)
+public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettings> settings, TelemetryTokens tokens, ClaudeAccounts accounts,
+    ForemanDbContext db)
 {
     public const string HttpClientName = "telemetry-forward";
 
@@ -77,7 +80,7 @@ public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettin
                     && tokens.Standalone(authorization) is { } client)
                 {
                     resources.Remove(resource);
-                    SetAttributes(resource, new Dictionary<string, string> { [Stamp.Source] = Stamp.Standalone, [Stamp.Worker] = client });
+                    SetAttributes(resource, WithAccount(resource, new Dictionary<string, string> { [Stamp.Source] = Stamp.Standalone, [Stamp.Worker] = client }));
                     kept.Add(resource);
                 }
                 else rejected++;
@@ -85,7 +88,7 @@ public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettin
             }
             if (!sessions.TryGetValue(grant.SessionId, out var session)) { rejected++; continue; }
             resources.Remove(resource);
-            SetAttributes(resource, new Dictionary<string, string>
+            SetAttributes(resource, WithAccount(resource, new Dictionary<string, string>
             {
                 [Stamp.Source] = Stamp.Foreman,
                 [Stamp.SessionId] = grant.SessionId.ToString(),
@@ -95,7 +98,7 @@ public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettin
                 [Stamp.Worker] = workers.GetValueOrDefault(grant.WorkerId) ?? grant.WorkerId.ToString(),
                 [Stamp.ProjectId] = session.ProjectId.ToString(),
                 [Stamp.Project] = session.Project,
-            });
+            }));
             kept.Add(resource);
         }
         if (kept.Count == 0) return new ForwardResult(0, rejected);
@@ -135,6 +138,16 @@ public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettin
         _ => throw new ArgumentOutOfRangeException(nameof(signal), signal, null),
     };
 
+    /// <summary>Adds the pseudonyms of the account and organization the resource's records reported, those that are known.</summary>
+    private Dictionary<string, string> WithAccount(JsonObject resource, Dictionary<string, string> stamps)
+    {
+        var identity = accounts.Of(Attribute(resource, ClaudeAccounts.RawAccountAttribute), Attribute(resource, ClaudeAccounts.RawOrganizationAttribute));
+        if (identity.Account is { } account) stamps[ClaudeAccounts.AccountAttribute] = account;
+        if (identity.Organization is { } organization) stamps[ClaudeAccounts.OrganizationAttribute] = organization;
+        if (identity.QuotaPool is { } pool) stamps[ClaudeAccounts.QuotaPoolAttribute] = pool;
+        return stamps;
+    }
+
     private static string? Token(JsonObject resource) => Attribute(resource, TelemetryIngest.TokenAttribute);
 
     private static string? Attribute(JsonObject resource, string key) =>
@@ -143,7 +156,7 @@ public sealed class TelemetryForwarder(HttpClient http, IOptions<TelemetrySettin
 
     private static JsonArray? Attributes(JsonObject resource) => resource["resource"]?["attributes"] as JsonArray;
 
-    /// <summary>Drops the token and any foreman.* the sender put there itself, then sets <paramref name="stamps"/>.</summary>
+    /// <summary>Drops the token, the raw account ids and any foreman.* the sender put there itself, then sets <paramref name="stamps"/>.</summary>
     private static void SetAttributes(JsonObject resource, Dictionary<string, string> stamps)
     {
         if (resource["resource"] is not JsonObject r) resource["resource"] = r = new JsonObject();

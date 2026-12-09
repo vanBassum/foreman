@@ -32,6 +32,11 @@ public sealed class TelemetrySettings
     /// of the token it sends the collector, as hex. What comes in with such a token and without a turn's token is passed
     /// on as that client's (<see cref="TelemetryTokens.Standalone"/>). Empty: no standalone telemetry is passed on.</summary>
     public Dictionary<string, string> StandaloneClients { get; set; } = [];
+
+    /// <summary>The secret the Claude account, organization and quota pool are pseudonymized with (<see cref="ClaudeAccounts"/>),
+    /// at least 32 characters. The same key gives the same account the same pseudonym from every worker and client; another
+    /// key gives others. Empty: no account, organization or quota pool goes on.</summary>
+    public string? PseudonymKey { get; set; }
 }
 
 /// <summary>What the daemon gives Claude Code for a turn, so that its telemetry reaches Foreman.</summary>
@@ -53,6 +58,7 @@ public static class TelemetryEndpoints
     {
         services.Configure<TelemetrySettings>(config.GetSection(TelemetrySettings.Section));
         services.AddSingleton<TelemetryTokens>();
+        services.AddSingleton<ClaudeAccounts>();
         services.AddScoped<TelemetryIngest>();
         services.AddHttpClient<TelemetryForwarder>(TelemetryForwarder.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(30));
         services.AddHostedService<QuotaTelemetry>();

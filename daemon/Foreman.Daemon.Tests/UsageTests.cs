@@ -138,6 +138,69 @@ public sealed class UsageTests : IDisposable
         Assert.False(monitor.Due());
     }
 
+    /* ------------------------------- the account ------------------------------- */
+
+    private const string Account = "6f1c2a8e-3b4d-4e5f-9a0b-1c2d3e4f5a6b";
+    private const string Team = "c0ffee00-1234-4abc-8def-0123456789ab";
+
+    /// <summary>A .claude.json as Claude Code writes it, signed in to <paramref name="account"/> (trimmed).</summary>
+    private void SignIn(string account, string? organization = Team)
+    {
+        Directory.CreateDirectory(_work);
+        File.WriteAllText(Path.Combine(_work, ".claude.json"), Json(
+            "{'numStartups':12,'userID':'0a1b2c3d4e5f','oauthAccount':{'accountUuid':'" + account + "','emailAddress':'ann@example.com'," +
+            (organization is null ? "" : "'organizationUuid':'" + organization + "',") +
+            "'organizationRole':'user','organizationType':'claude_team','displayName':'Ann'}}"));
+    }
+
+    [Fact]
+    public void The_account_is_its_two_ids_and_nothing_else_of_what_claude_code_keeps()
+    {
+        var path = Path.Combine(_work, ".claude.json");
+        Assert.Null(ClaudeAccount.Read(path));
+
+        SignIn(Account.ToUpperInvariant());
+        var account = ClaudeAccount.Read(path);
+        Assert.Equal(new ClaudeAccount(Account, Team), account);
+        Assert.DoesNotContain("example.com", account!.ToString());
+
+        SignIn(Account, organization: null);
+        Assert.Equal(new ClaudeAccount(Account, null), ClaudeAccount.Read(path));
+
+        foreach (var file in new[] { "{'oauthAccount':{'accountUuid':'ann@example.com'}}", "{'primaryApiKey':'x'}", "{'oauthAccount':", "" })
+        {
+            File.WriteAllText(path, Json(file));
+            Assert.Null(ClaudeAccount.Read(path));
+        }
+    }
+
+    [Fact]
+    public void A_turns_limits_are_the_accounts_only_when_it_stayed_signed_in()
+    {
+        var now = Now;
+        var monitor = AccountMonitor(() => now);
+        SignIn(Account);
+        var signedIn = monitor.Account();
+        Assert.Equal(new ClaudeAccount(Account, Team), signedIn);
+
+        monitor.Observe(UsageParser.FromEvent(JsonDocument.Parse(Event).RootElement, now), signedIn);
+        Assert.All(monitor.Latest!.Windows, w => Assert.Equal((Account, Team), (w.Account, w.Organization)));
+
+        // Someone signed in to another account during the next turn: whose these limits are is not certain.
+        SignIn("0d9e8f7a-6b5c-4d3e-8f1a-2b3c4d5e6f70");
+        now += TimeSpan.FromMinutes(1);
+        monitor.Observe(UsageParser.FromEvent(JsonDocument.Parse(Event).RootElement, now), signedIn);
+        Assert.All(monitor.Latest!.Windows.Where(w => w.ObservedAt == now), w => Assert.Equal((null, null), (w.Account, w.Organization)));
+
+        // Without an account to start with, none either.
+        now += TimeSpan.FromMinutes(1);
+        monitor.Observe(UsageParser.FromEvent(JsonDocument.Parse(Event).RootElement, now));
+        Assert.All(monitor.Latest!.Windows.Where(w => w.ObservedAt == now), w => Assert.Null(w.Account));
+    }
+
+    private UsageMonitor AccountMonitor(Func<DateTimeOffset> clock) =>
+        new(new DaemonOptions { WorkDirectory = _work, Claude = new ClaudeOptions { ConfigDirectory = _work } }, NullLogger<UsageMonitor>.Instance, clock);
+
     private UsageMonitor Monitor(Func<DateTimeOffset> clock) =>
         new(new DaemonOptions { WorkDirectory = _work }, NullLogger<UsageMonitor>.Instance, clock);
 }

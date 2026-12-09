@@ -91,6 +91,8 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
         if (job.ContextLimit is int limit and > 0) startInfo.Environment[AutoCompactWindowVariable] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (job.Telemetry is { } telemetry) ClaudeTelemetry.Apply(startInfo.Environment, telemetry);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        // Whose limits the turn tells: the account it starts with, as long as that stays.
+        var account = usage.Account();
         using var process = System.Diagnostics.Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Could not start {options.Claude.Command}.");
         using var kill = ct.Register(() => Processes.Kill(process));
@@ -107,7 +109,7 @@ public sealed class SessionRunner(DaemonOptions options, ForemanClient client, S
             foreach (var message in transcript.Read(line))
                 await Post(job.SessionId, message, transcript.ContextTokens, ct);
             // The worker's owner's subscription, not the session's: it goes to the owner alone, with the poll.
-            usage.Observe(transcript.TakeUsage());
+            usage.Observe(transcript.TakeUsage(), account);
         }
         await process.WaitForExitAsync(CancellationToken.None);
         var agentTime = System.Diagnostics.Stopwatch.GetElapsedTime(started);

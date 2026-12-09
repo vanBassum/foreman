@@ -1,16 +1,22 @@
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
+using Foreman.Api.Telemetry;
 
 namespace Foreman.Api.Workers;
 
 /// <summary>One usage limit as the daemon sends it (daemon/Foreman.Daemon/Usage.cs).</summary>
+/// <param name="Account">The Claude account Claude Code was signed in with when it said so (its .claude.json), as an id;
+/// null when the daemon could not tell for sure. Pseudonymized on arrival, never kept as it came.</param>
+/// <param name="Organization">That account's organization, as <paramref name="Account"/>.</param>
 public sealed record UsageWindowInput(
     string? Kind,
     string? Model,
     double Percent,
     DateTimeOffset? ResetsAt,
     string? Severity,
-    DateTimeOffset ObservedAt);
+    DateTimeOffset ObservedAt,
+    string? Account = null,
+    string? Organization = null);
 
 /// <summary>The usage limits of the Claude subscription the worker is signed in with, as its daemon knows them.</summary>
 public sealed record UsageReportInput(
@@ -33,6 +39,9 @@ public sealed record UsageReportInput(
 /// <see cref="Percent"/> minus <see cref="EvenPacePercent"/>: above 0 it is spent
 /// faster than the window lasts (slow down), below 0 there is room.
 /// </param>
+/// <param name="Account">The pseudonym of the account the limit is of (<see cref="ClaudeAccounts"/>); null when not known.</param>
+/// <param name="Organization">The pseudonym of its organization; null when not known.</param>
+/// <param name="QuotaPool">The pseudonym of the seat (account in organization) the limit is of; null unless both are known.</param>
 public sealed record UsageWindowDto(
     string Kind,
     string? Model,
@@ -41,7 +50,10 @@ public sealed record UsageWindowDto(
     string? Severity,
     DateTimeOffset ObservedAt,
     double? EvenPacePercent = null,
-    double? AheadPoints = null)
+    double? AheadPoints = null,
+    string? Account = null,
+    string? Organization = null,
+    string? QuotaPool = null)
 {
     private static readonly Dictionary<string, TimeSpan> Lengths = new()
     {
@@ -82,7 +94,7 @@ public sealed record WorkerUsageDto(Guid WorkerId, string WorkerName, bool Onlin
 /// memory only, as the processes are: the daemon
 /// keeps its last report and sends it with every poll.
 /// </summary>
-public sealed class WorkerUsage(TimeProvider clock)
+public sealed class WorkerUsage(TimeProvider clock, ClaudeAccounts accounts)
 {
     public const int MaxWindows = 12;
 
@@ -103,13 +115,20 @@ public sealed class WorkerUsage(TimeProvider clock)
         var windows = (input.Windows ?? [])
             .Where(w => w is not null && w.Kind is not null && Code.IsMatch(w.Kind) && double.IsFinite(w.Percent))
             .Take(MaxWindows)
-            .Select(w => new UsageWindowDto(
-                w.Kind!,
-                Cut(w.Model, 60),
-                Math.Round(Math.Clamp(w.Percent, 0, 100), 1),
-                w.ResetsAt,
-                w.Severity is { } s && Code.IsMatch(s) ? s : null,
-                NotAfterNow(w.ObservedAt)))
+            .Select(w =>
+            {
+                var identity = accounts.Of(w.Account, w.Organization);
+                return new UsageWindowDto(
+                    w.Kind!,
+                    Cut(w.Model, 60),
+                    Math.Round(Math.Clamp(w.Percent, 0, 100), 1),
+                    w.ResetsAt,
+                    w.Severity is { } s && Code.IsMatch(s) ? s : null,
+                    NotAfterNow(w.ObservedAt),
+                    Account: identity.Account,
+                    Organization: identity.Organization,
+                    QuotaPool: identity.QuotaPool);
+            })
             .ToList();
         _reports[workerId] = new UsageReportDto(
             windows,
