@@ -1,5 +1,13 @@
-import { useEffect, useState, type MouseEvent } from "react"
-import { Bot, ChevronRight, FolderGit2, Plus, Users } from "lucide-react"
+import { useEffect, useMemo, useState, type MouseEvent } from "react"
+import {
+  ArrowDownAZ,
+  Bot,
+  ChevronRight,
+  FolderGit2,
+  History,
+  Plus,
+  Users,
+} from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Link, useLocation, useMatch } from "react-router-dom"
 
@@ -8,6 +16,14 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import {
   SidebarGroup,
   SidebarGroupAction,
@@ -25,6 +41,7 @@ import {
 import { cn } from "@/lib/utils"
 
 import type { Project, Session } from "./model"
+import { isProjectSort, sortProjects, type ProjectSort } from "./projectSort"
 import { StatusDot } from "./SessionBits"
 import { useShowSession } from "./SessionMenu"
 import { splitRecent } from "./sessionList"
@@ -60,6 +77,68 @@ function useOpenProjects() {
       next ? [...ids, projectId] : ids.filter((id) => id !== projectId)
     )
   return { open, toggle }
+}
+
+const SORT_STORAGE = "foreman.sidebar.projectSort"
+
+function loadSort(): ProjectSort {
+  const stored = localStorage.getItem(SORT_STORAGE)
+  return isProjectSort(stored) ? stored : "name"
+}
+
+/** How the projects are ordered: the user's choice, remembered in this browser. */
+function useProjectSort() {
+  const [sort, setSort] = useState(loadSort)
+  useEffect(() => {
+    localStorage.setItem(SORT_STORAGE, sort)
+  }, [sort])
+  return [sort, setSort] as const
+}
+
+function SortMenu({
+  sort,
+  onSortChange,
+}: {
+  sort: ProjectSort
+  onSortChange: (sort: ProjectSort) => void
+}) {
+  const { t } = useTranslation()
+  const { isMobile } = useSidebar()
+  const label = t("workspace.sortProjects")
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <SidebarGroupAction title={label} className="right-9">
+          {sort === "activity" ? <History /> : <ArrowDownAZ />}
+          <span className="sr-only">{label}</span>
+        </SidebarGroupAction>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side={isMobile ? "bottom" : "right"}
+        align="start"
+        className="min-w-48"
+      >
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+          {label}
+        </DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={sort}
+          onValueChange={(value) => {
+            if (isProjectSort(value)) onSortChange(value)
+          }}
+        >
+          <DropdownMenuRadioItem value="name" className="gap-2">
+            <ArrowDownAZ className="size-4" />
+            {t("workspace.sortByName")}
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="activity" className="gap-2">
+            <History className="size-4" />
+            {t("workspace.sortByActivity")}
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
 
 /** The project the page is about: the one opened, or the session's in front. */
@@ -258,6 +337,12 @@ export function ProjectTree() {
   const { loaded, failed, projects, sessions, startNewProject } = useWorkspace()
   const { setOpenMobile } = useSidebar()
   const { open, toggle } = useOpenProjects()
+  const [sort, setSort] = useProjectSort()
+  // Over all sessions from the API, not only those unfolded in the tree.
+  const sorted = useMemo(
+    () => sortProjects(projects, sessions, sort),
+    [projects, sessions, sort]
+  )
   const current = useCurrentProjectId()
 
   // Going to a project, or to one of its sessions, unfolds it once; folding it after stays.
@@ -274,6 +359,7 @@ export function ProjectTree() {
           {t("rail.projects")}
         </Link>
       </SidebarGroupLabel>
+      <SortMenu sort={sort} onSortChange={setSort} />
       <SidebarGroupAction
         title={t("projects.new")}
         onClick={() => {
@@ -297,7 +383,7 @@ export function ProjectTree() {
           </p>
         )}
         <SidebarMenu aria-label={t("rail.projects")}>
-          {projects.map((project) => (
+          {sorted.map((project) => (
             <ProjectItem
               key={project.id}
               project={project}
