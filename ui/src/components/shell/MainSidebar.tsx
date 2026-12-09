@@ -35,7 +35,6 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
 import type { TranslationKey } from "@/i18n"
@@ -43,6 +42,8 @@ import { useSettingsSections } from "@/pages/settings/SettingsLayout"
 import { UsageIndicator } from "@/pages/usage/UsageIndicator"
 import { ProjectTree } from "@/pages/workspace/ProjectTree"
 import { useAuth } from "@/providers/AuthProvider"
+
+import { SidebarResizeHandle, type SidebarWidth } from "./SidebarResizeHandle"
 
 /* -------------------------------------------------------------------------- */
 /*  Foreman's main menu, on every screen (shadcn Sidebar, inset): projects  */
@@ -166,7 +167,7 @@ function AccountMenu() {
   )
 }
 
-export function MainSidebar() {
+export function MainSidebar({ sidebar }: { sidebar: SidebarWidth }) {
   const { t } = useTranslation()
   // Settings appear once there is a section this user may open.
   const showSettings = useSettingsSections().length > 0
@@ -211,8 +212,8 @@ export function MainSidebar() {
         <UsageIndicator />
         <AccountMenu />
       </SidebarFooter>
-      {/* Click the edge (or Ctrl+B) to fold the menu to icons. */}
-      <SidebarRail />
+      {/* Drag the edge to resize the menu; click it (or Ctrl+B) to fold it to icons. */}
+      <SidebarResizeHandle sidebar={sidebar} />
     </Sidebar>
   )
 }

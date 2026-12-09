@@ -5,6 +5,8 @@ import {
   ChevronRight,
   FolderGit2,
   History,
+  List,
+  ListTree,
   Plus,
   Users,
 } from "lucide-react"
@@ -40,6 +42,14 @@ import {
 } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 
+import {
+  flattenSessions,
+  isSessionSort,
+  isSidebarView,
+  type FlatSession,
+  type SessionSort,
+  type SidebarView,
+} from "./flatSessions"
 import type { Project, Session } from "./model"
 import { isProjectSort, sortProjects, type ProjectSort } from "./projectSort"
 import { StatusDot } from "./SessionBits"
@@ -51,7 +61,8 @@ import { useWorkspace } from "./WorkspaceProvider"
 /*  The sidebar: the projects, each folding open to its sessions. Nothing     */
 /*  else lives in the tree: a project's goals, environment and settings are   */
 /*  tabs of its page. Click opens a session; Ctrl/⌘-click opens it beside     */
-/*  the others.                                                               */
+/*  the others. Or, switched to a list, every session in one flat list, as    */
+/*  "Project / Session".                                                      */
 /* -------------------------------------------------------------------------- */
 
 const OPEN_STORAGE = "foreman.sidebar.openProjects"
@@ -79,37 +90,78 @@ function useOpenProjects() {
   return { open, toggle }
 }
 
-const SORT_STORAGE = "foreman.sidebar.projectSort"
-
-function loadSort(): ProjectSort {
-  const stored = localStorage.getItem(SORT_STORAGE)
-  return isProjectSort(stored) ? stored : "name"
-}
-
-/** How the projects are ordered: the user's choice, remembered in this browser. */
-function useProjectSort() {
-  const [sort, setSort] = useState(loadSort)
+/** A choice remembered in this browser, read back only while it is still a valid one. */
+function useStoredChoice<T extends string>(
+  key: string,
+  isValid: (value: unknown) => value is T,
+  fallback: T
+) {
+  const [value, setValue] = useState<T>(() => {
+    const stored = localStorage.getItem(key)
+    return isValid(stored) ? stored : fallback
+  })
   useEffect(() => {
-    localStorage.setItem(SORT_STORAGE, sort)
-  }, [sort])
-  return [sort, setSort] as const
+    localStorage.setItem(key, value)
+  }, [key, value])
+  return [value, setValue] as const
 }
 
-function SortMenu({
-  sort,
-  onSortChange,
+/** How the projects are ordered in the tree. */
+const useProjectSort = () =>
+  useStoredChoice("foreman.sidebar.projectSort", isProjectSort, "name")
+/** How the sessions are ordered in the flat list. */
+const useSessionSort = () =>
+  useStoredChoice("foreman.sidebar.sessionSort", isSessionSort, "project")
+/** The tree or the flat list. */
+const useSidebarView = () =>
+  useStoredChoice("foreman.sidebar.view", isSidebarView, "tree")
+
+function ViewToggle({
+  view,
+  onViewChange,
 }: {
-  sort: ProjectSort
-  onSortChange: (sort: ProjectSort) => void
+  view: SidebarView
+  onViewChange: (view: SidebarView) => void
+}) {
+  const { t } = useTranslation()
+  const label =
+    view === "tree" ? t("workspace.showAsList") : t("workspace.showAsTree")
+  return (
+    <SidebarGroupAction
+      title={label}
+      className="right-15"
+      onClick={() => onViewChange(view === "tree" ? "list" : "tree")}
+    >
+      {view === "tree" ? <List /> : <ListTree />}
+      <span className="sr-only">{label}</span>
+    </SidebarGroupAction>
+  )
+}
+
+/** The sort options of the view shown: the projects in the tree, the sessions in the list. */
+function SortMenu({
+  view,
+  projectSort,
+  onProjectSortChange,
+  sessionSort,
+  onSessionSortChange,
+}: {
+  view: SidebarView
+  projectSort: ProjectSort
+  onProjectSortChange: (sort: ProjectSort) => void
+  sessionSort: SessionSort
+  onSessionSortChange: (sort: SessionSort) => void
 }) {
   const { t } = useTranslation()
   const { isMobile } = useSidebar()
-  const label = t("workspace.sortProjects")
+  const list = view === "list"
+  const label = list ? t("workspace.sortSessions") : t("workspace.sortProjects")
+  const byActivity = (list ? sessionSort : projectSort) === "activity"
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <SidebarGroupAction title={label} className="right-9">
-          {sort === "activity" ? <History /> : <ArrowDownAZ />}
+          {byActivity ? <History /> : <ArrowDownAZ />}
           <span className="sr-only">{label}</span>
         </SidebarGroupAction>
       </DropdownMenuTrigger>
@@ -121,21 +173,39 @@ function SortMenu({
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
           {label}
         </DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={sort}
-          onValueChange={(value) => {
-            if (isProjectSort(value)) onSortChange(value)
-          }}
-        >
-          <DropdownMenuRadioItem value="name" className="gap-2">
-            <ArrowDownAZ className="size-4" />
-            {t("workspace.sortByName")}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="activity" className="gap-2">
-            <History className="size-4" />
-            {t("workspace.sortByActivity")}
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
+        {list ? (
+          <DropdownMenuRadioGroup
+            value={sessionSort}
+            onValueChange={(value) => {
+              if (isSessionSort(value)) onSessionSortChange(value)
+            }}
+          >
+            <DropdownMenuRadioItem value="project" className="gap-2">
+              <ArrowDownAZ className="size-4" />
+              {t("workspace.sortByProject")}
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="activity" className="gap-2">
+              <History className="size-4" />
+              {t("workspace.sortByActivity")}
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        ) : (
+          <DropdownMenuRadioGroup
+            value={projectSort}
+            onValueChange={(value) => {
+              if (isProjectSort(value)) onProjectSortChange(value)
+            }}
+          >
+            <DropdownMenuRadioItem value="name" className="gap-2">
+              <ArrowDownAZ className="size-4" />
+              {t("workspace.sortByName")}
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="activity" className="gap-2">
+              <History className="size-4" />
+              {t("workspace.sortByActivity")}
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -332,12 +402,84 @@ function ProjectItem({
   )
 }
 
+function FlatSessionRow({ project, session }: FlatSession) {
+  const { t } = useTranslation()
+  const show = useShowSession()
+  const { setOpenMobile } = useSidebar()
+  const isShown = useIsShown()
+  const open = (event: MouseEvent) => {
+    show(session, { split: event.ctrlKey || event.metaKey })
+    // On a phone the sidebar covers the session: get it out of the way.
+    setOpenMobile(false)
+  }
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton asChild isActive={isShown(session)}>
+        <button
+          type="button"
+          onClick={open}
+          title={`${project.name} / ${session.title}`}
+        >
+          <StatusDot status={session.status} />
+          <span className="min-w-0 flex-1 truncate">
+            <span className="text-muted-foreground">{project.name} / </span>
+            <span className={cn(session.status === "waiting" && "font-medium")}>
+              {session.title}
+            </span>
+          </span>
+          {session.startedBy.kind === "ai" && (
+            <Bot
+              aria-label={t("workspace.viaMcp", {
+                client: session.startedBy.client,
+              })}
+              className="text-muted-foreground"
+            />
+          )}
+        </button>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  )
+}
+
+/** Every session in one list, sorted over all of them rather than per project. */
+function FlatSessionList({
+  projects,
+  sessions,
+  sort,
+}: {
+  projects: Project[]
+  sessions: Session[]
+  sort: SessionSort
+}) {
+  const { t } = useTranslation()
+  const rows = useMemo(
+    () => flattenSessions(projects, sessions, sort),
+    [projects, sessions, sort]
+  )
+  return (
+    <SidebarMenu aria-label={t("workspace.allSessions")}>
+      {rows.map((row) => (
+        <FlatSessionRow key={row.session.id} {...row} />
+      ))}
+      {rows.length === 0 && projects.length > 0 && (
+        <li className="px-2 py-1 text-xs text-muted-foreground">
+          {t("workspace.noSessionsYet")}
+        </li>
+      )}
+    </SidebarMenu>
+  )
+}
+
 export function ProjectTree() {
   const { t } = useTranslation()
   const { loaded, failed, projects, sessions, startNewProject } = useWorkspace()
-  const { setOpenMobile } = useSidebar()
+  const { setOpenMobile, state, isMobile } = useSidebar()
   const { open, toggle } = useOpenProjects()
   const [sort, setSort] = useProjectSort()
+  const [sessionSort, setSessionSort] = useSessionSort()
+  const [view, setView] = useSidebarView()
+  // Folded to icons, a column of bare status dots says little: the projects stay.
+  const flat = view === "list" && (isMobile || state === "expanded")
   // Over all sessions from the API, not only those unfolded in the tree.
   const sorted = useMemo(
     () => sortProjects(projects, sessions, sort),
@@ -359,7 +501,14 @@ export function ProjectTree() {
           {t("rail.projects")}
         </Link>
       </SidebarGroupLabel>
-      <SortMenu sort={sort} onSortChange={setSort} />
+      <ViewToggle view={view} onViewChange={setView} />
+      <SortMenu
+        view={view}
+        projectSort={sort}
+        onProjectSortChange={setSort}
+        sessionSort={sessionSort}
+        onSessionSortChange={setSessionSort}
+      />
       <SidebarGroupAction
         title={t("projects.new")}
         onClick={() => {
@@ -382,17 +531,25 @@ export function ProjectTree() {
             {t("common.error")}
           </p>
         )}
-        <SidebarMenu aria-label={t("rail.projects")}>
-          {sorted.map((project) => (
-            <ProjectItem
-              key={project.id}
-              project={project}
-              sessions={sessions.filter((s) => s.projectId === project.id)}
-              open={open.includes(project.id)}
-              onOpenChange={(next) => toggle(project.id, next)}
-            />
-          ))}
-        </SidebarMenu>
+        {flat ? (
+          <FlatSessionList
+            projects={projects}
+            sessions={sessions}
+            sort={sessionSort}
+          />
+        ) : (
+          <SidebarMenu aria-label={t("rail.projects")}>
+            {sorted.map((project) => (
+              <ProjectItem
+                key={project.id}
+                project={project}
+                sessions={sessions.filter((s) => s.projectId === project.id)}
+                open={open.includes(project.id)}
+                onOpenChange={(next) => toggle(project.id, next)}
+              />
+            ))}
+          </SidebarMenu>
+        )}
       </SidebarGroupContent>
     </SidebarGroup>
   )
