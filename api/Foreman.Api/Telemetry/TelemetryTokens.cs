@@ -30,11 +30,20 @@ public sealed class TelemetryTokens(IDataProtectionProvider protection, TimeProv
     private readonly ITimeLimitedDataProtector _protector =
         protection.CreateProtector("Foreman.Telemetry.Turn.v2").ToTimeLimitedDataProtector();
 
-    /// <summary>The turn's telemetry for the daemon; null while Foreman has no <see cref="TelemetrySettings.LogsEndpoint"/>.</summary>
-    public WorkerTelemetryDto? ForTurn(TelemetryGrant grant) =>
-        settings.Value is { LogsEndpoint: { Length: > 0 } endpoint } s
-            ? new WorkerTelemetryDto(endpoint, Issue(grant), string.IsNullOrWhiteSpace(s.CollectorToken) ? null : s.CollectorToken)
-            : null;
+    /// <summary>
+    /// The turn's telemetry for the daemon; null while Foreman has no <see cref="TelemetrySettings.LogsEndpoint"/>.
+    /// Metrics and traces go next to the logs (/v1/metrics, /v1/traces), only when Foreman passes them on.
+    /// </summary>
+    public WorkerTelemetryDto? ForTurn(TelemetryGrant grant)
+    {
+        if (settings.Value is not { LogsEndpoint: { Length: > 0 } endpoint } s) return null;
+        var collector = string.IsNullOrWhiteSpace(s.CollectorToken) ? null : s.CollectorToken;
+        const string logs = "/v1/logs";
+        if (string.IsNullOrWhiteSpace(s.ForwardEndpoint) || !endpoint.EndsWith(logs, StringComparison.Ordinal))
+            return new WorkerTelemetryDto(endpoint, Issue(grant), collector);
+        var root = endpoint[..^logs.Length];
+        return new WorkerTelemetryDto(endpoint, Issue(grant), collector, $"{root}/v1/metrics", $"{root}/v1/traces");
+    }
 
     public string Issue(TelemetryGrant grant)
     {

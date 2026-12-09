@@ -127,6 +127,9 @@ public sealed class WorkerUsage(TimeProvider clock)
         return report with { Windows = report.Windows.Select(w => w.WithPace(now)).ToList() };
     }
 
+    /// <summary>Every worker's last report, as its daemon said it (no pace): for <see cref="Telemetry.QuotaTelemetry"/>.</summary>
+    public IReadOnlyList<KeyValuePair<Guid, UsageReportDto>> All() => _reports.ToArray();
+
     /// <summary>The worker is gone: so is what it said.</summary>
     public void Forget(Guid workerId) => _reports.TryRemove(workerId, out _);
 

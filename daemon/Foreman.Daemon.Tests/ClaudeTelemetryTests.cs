@@ -44,4 +44,27 @@ public sealed class ClaudeTelemetryTests
         ClaudeTelemetry.Apply(environment, new WorkerTelemetry("http://localhost:5000/api/telemetry/v1/logs", "t"));
         Assert.False(environment.ContainsKey("OTEL_EXPORTER_OTLP_LOGS_HEADERS"));
     }
+
+    [Fact]
+    public void Metrics_and_traces_go_where_Foreman_says()
+    {
+        var environment = new Dictionary<string, string?> { ["OTEL_METRICS_EXPORTER"] = "prometheus" };
+        ClaudeTelemetry.Apply(environment, new WorkerTelemetry("https://foreman.test/api/telemetry/v1/logs", "tok_en", "collector",
+            "https://foreman.test/api/telemetry/v1/metrics", "https://foreman.test/api/telemetry/v1/traces"));
+
+        Assert.Equal("otlp", environment["OTEL_METRICS_EXPORTER"]);
+        Assert.Equal("http/json", environment["OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"]);
+        Assert.Equal("https://foreman.test/api/telemetry/v1/metrics", environment["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"]);
+        Assert.Equal("Authorization=Bearer collector", environment["OTEL_EXPORTER_OTLP_METRICS_HEADERS"]);
+        Assert.Equal("cumulative", environment["OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"]);
+        Assert.Equal("otlp", environment["OTEL_TRACES_EXPORTER"]);
+        Assert.Equal("http/json", environment["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"]);
+        Assert.Equal("https://foreman.test/api/telemetry/v1/traces", environment["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]);
+        Assert.Equal("Authorization=Bearer collector", environment["OTEL_EXPORTER_OTLP_TRACES_HEADERS"]);
+        Assert.Equal("1", environment["CLAUDE_CODE_ENHANCED_TELEMETRY_BETA"]);
+        // Still no content, and still the turn's token on everything.
+        Assert.Equal("0", environment["OTEL_LOG_USER_PROMPTS"]);
+        Assert.Equal("0", environment["OTEL_LOG_TOOL_DETAILS"]);
+        Assert.Equal("foreman.telemetry=tok_en", environment["OTEL_RESOURCE_ATTRIBUTES"]);
+    }
 }
