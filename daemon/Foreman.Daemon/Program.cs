@@ -7,6 +7,9 @@ using Foreman.Daemon;
 /*  for them in its work directory. See daemon/README.md.                      */
 /* -------------------------------------------------------------------------- */
 
+// Personal checkouts on the person's own computer: no worker, no pairing, no work directory.
+if (args is ["local", .. var localArgs]) return await LocalCommand.Run(localArgs);
+
 // A previous update leaves the old version beside this one.
 Updater.CleanUp();
 

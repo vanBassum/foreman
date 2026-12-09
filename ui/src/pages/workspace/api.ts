@@ -6,12 +6,12 @@ import type {
   Environment,
   Goal,
   GoalStatus,
+  LocalCheckout,
   Message,
   ProcessAction,
   Project,
   Repository,
   Session,
-  VsCode,
   Worker,
   Workspace,
 } from "./model"
@@ -245,14 +245,16 @@ export const deleteSession = (id: string) =>
 export const deleteGoal = (id: string) =>
   apiFetch<void>(`/api/goals/${encodeURIComponent(id)}`, { method: "DELETE" })
 
-/* ------------------------------ open in VS Code ----------------------------- */
+/* ------------------------- open on the person's computer ------------------------- */
 
-export const sessionVsCode = (sessionId: string) =>
-  apiFetch<VsCode>(`/api/sessions/${encodeURIComponent(sessionId)}/vscode`)
+export const sessionLocalCheckout = (sessionId: string) =>
+  apiFetch<LocalCheckout>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/local-checkout`
+  )
 
-export const environmentVsCode = (projectId: string) =>
-  apiFetch<VsCode>(
-    `/api/projects/${encodeURIComponent(projectId)}/environment/vscode`
+export const projectLocalCheckout = (projectId: string) =>
+  apiFetch<LocalCheckout>(
+    `/api/projects/${encodeURIComponent(projectId)}/local-checkout`
   )
 
 /* ------------------------- the project's environment ------------------------ */

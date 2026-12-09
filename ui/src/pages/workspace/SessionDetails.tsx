@@ -28,7 +28,7 @@ import {
 
 import { cn } from "@/lib/utils"
 
-import { sessionVsCode, setSessionGoal, WORKSPACE_KEY } from "./api"
+import { sessionLocalCheckout, setSessionGoal, WORKSPACE_KEY } from "./api"
 import { appUrl, mentionedPorts } from "./apps"
 import {
   EnvironmentDot,
@@ -47,7 +47,7 @@ import {
   useClockTime,
   useTimeAgo,
 } from "./SessionBits"
-import { VsCodeButton } from "./VsCodeButton"
+import { LocalCheckoutButton } from "./LocalCheckoutButton"
 import { useWorkspace } from "./WorkspaceProvider"
 
 /** How many of the agent's last steps the activity list shows. */
@@ -192,14 +192,12 @@ function SessionBlock({ session }: { session: Session }) {
           <span className="text-muted-foreground">—</span>
         )}
       </Row>
-      {checkout && worker?.mine && (
-        <Row label={t("vscode.label")}>
-          <VsCodeButton
-            queryKey={[session.id]}
-            load={() => sessionVsCode(session.id)}
-          />
-        </Row>
-      )}
+      <Row label={t("localCheckout.label")}>
+        <LocalCheckoutButton
+          queryKey={[session.id]}
+          load={() => sessionLocalCheckout(session.id)}
+        />
+      </Row>
       {session.integration && (
         <Row label={t("details.integration")}>
           <span className="truncate">
