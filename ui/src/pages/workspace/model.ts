@@ -72,22 +72,27 @@ export interface Checkout {
   path: string
 }
 
-/** What an open VS Code window would share the folder with. */
-export type VsCodeWarning = "agentActive" | "environmentSwitching"
+/** A repository of a personal checkout: the address to clone, or why it cannot be cloned off the worker. */
+export interface LocalRepository {
+  name: string
+  url: string | null
+  problem: "worker_path" | "unsupported_address" | null
+}
 
 /**
- * A checkout to open in VS Code on its worker: the folder, the workspace file
- * the worker keeps beside it (one root per repository), and the vscode:// link
- * to it, which opens only in a VS Code on that worker's machine.
+ * The project in a checkout of the person's own, on the computer they use:
+ * the foreman-local:// link "foreman-worker local" opens there, and the same as
+ * a command. It lies under that computer's root ("C:\Workspace\<folder>"),
+ * never in a worker's folders.
  */
-export interface VsCode {
-  workerId: string
-  workerName: string
-  workerOnline: boolean
+export interface LocalCheckout {
+  projectName: string
   folder: string
-  workspaceFile: string
-  uri: string
-  warning: VsCodeWarning | null
+  /** The session's branch on its worker, to mention: the checkout is never switched to it. */
+  branch: string | null
+  repositories: LocalRepository[]
+  link: string
+  command: string
 }
 
 /**

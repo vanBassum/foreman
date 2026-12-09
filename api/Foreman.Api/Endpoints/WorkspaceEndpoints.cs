@@ -188,11 +188,11 @@ public static class WorkspaceEndpoints
             .WithName("Session_Answer")
             .Produces<SessionDto>();
 
-        // Where the session's checkout opens in VS Code, on its worker (the worker's owner only).
-        group.MapGet("/sessions/{id:guid}/vscode", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
-                Results.Ok(await ws.SessionVsCode(Acting.From(http.User), id, ct)))
-            .WithName("Session_VsCode")
-            .Produces<VsCodeDto>();
+        // The session's project in a personal checkout on the person's own computer, never on the worker.
+        group.MapGet("/sessions/{id:guid}/local-checkout", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.SessionLocalCheckout(Acting.From(http.User), id, ct)))
+            .WithName("Session_LocalCheckout")
+            .Produces<LocalCheckoutDto>();
 
         /* ------------------- the project's development environment ------------------- */
 
@@ -201,10 +201,10 @@ public static class WorkspaceEndpoints
             .WithName("Environment_Get")
             .Produces<EnvironmentDto>();
 
-        group.MapGet("/projects/{id:guid}/environment/vscode", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
-                Results.Ok(await ws.EnvironmentVsCode(Acting.From(http.User), id, ct)))
-            .WithName("Environment_VsCode")
-            .Produces<VsCodeDto>();
+        group.MapGet("/projects/{id:guid}/local-checkout", async (Guid id, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
+                Results.Ok(await ws.ProjectLocalCheckout(Acting.From(http.User), id, ct)))
+            .WithName("Project_LocalCheckout")
+            .Produces<LocalCheckoutDto>();
 
         group.MapPut("/projects/{id:guid}/environment/worker", async (Guid id, EnvironmentWorkerInput input, HttpContext http, WorkspaceService ws, CancellationToken ct) =>
                 Results.Ok(await ws.SetEnvironmentWorker(Acting.From(http.User), id, input.WorkerId, ct)))
